@@ -1,0 +1,176 @@
+rules_version = '2';
+
+// قواعد الأمان لموقع Study Battle
+// بتتلصق في: Firebase Console > Firestore Database > Rules
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- دوال مساعدة ----------
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // الأدمن = اللي ليه مستند في مجموعة admins (بتتعمل يدوياً من لوحة Firebase بس)
+    function isAdmin() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function myUser() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isApproved() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        myUser().status == 'approved';
+    }
+
+    // المهمة/الملاحظة بتظهر للطالب لو موجهة للكل، أو لصفه، أو له بالاسم
+    function audienceOk(aud) {
+      return ('all' in aud) ||
+             (myUser().gradeKey in aud) ||
+             (('u:' + request.auth.uid) in aud);
+    }
+
+    function gradeKeyOk(k) {
+      return k in ['g1','g2','g3','g4','g5','g6','g7','g8','g9','g10','g11','g12'];
+    }
+
+    // ---------- الأدمن ----------
+    match /admins/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // ---------- المستخدمون (بيانات خاصة) ----------
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(
+             ['fullName','username','gradeKey','status','points','photo','welcomed','createdAt'])
+        && request.resource.data.keys().hasAll(
+             ['fullName','username','gradeKey','status','points','photo','welcomed','createdAt'])
+        && request.resource.data.status == 'pending'
+        && request.resource.data.points == 0
+        && request.resource.data.photo == ''
+        && request.resource.data.welcomed == false
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.fullName is string
+        && request.resource.data.fullName.size() >= 2
+        && request.resource.data.fullName.size() <= 60
+        && request.resource.data.username.matches('^[a-z0-9_.]{3,20}$')
+        && request.auth.token.email == request.resource.data.username + '@studybattle.app'
+        && gradeKeyOk(request.resource.data.gradeKey);
+
+      // الطالب يقدر يعدّل اسمه وصورته وعلامات العرض بس — مش النقاط ولا الحالة ولا الصف
+      allow update: if isAdmin() ||
+        (signedIn() && request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['fullName','photo','welcomed','notifSeenAt'])
+          && request.resource.data.fullName is string
+          && request.resource.data.fullName.size() >= 2
+          && request.resource.data.fullName.size() <= 60
+          && request.resource.data.photo is string
+          && request.resource.data.photo.size() < 80000);
+
+      allow delete: if false;
+    }
+
+    // ---------- لوحة المتصدرين (بيانات عامة للطلاب المعتمدين) ----------
+    match /leaderboard/{uid} {
+      allow read: if isAdmin() || isApproved();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() ||
+        (isApproved() && request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','photo'])
+          && request.resource.data.name is string
+          && request.resource.data.name.size() <= 60
+          && request.resource.data.photo is string
+          && request.resource.data.photo.size() < 80000);
+    }
+
+    // ---------- المهام ----------
+    match /tasks/{taskId} {
+      allow read: if isAdmin() || (isApproved() && audienceOk(resource.data.audience));
+      allow write: if isAdmin();
+    }
+
+    // ---------- الإثباتات (رقم المستند = رقم المهمة + _ + رقم الطالب، يعني إثبات واحد بس) ----------
+    match /proofs/{proofId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+
+      allow create: if isApproved()
+        && request.resource.data.uid == request.auth.uid
+        && proofId == request.resource.data.taskId + '_' + request.auth.uid
+        && request.resource.data.keys().hasOnly(
+             ['uid','studentName','gradeKey','taskId','taskTitle','points','status','submittedAt'])
+        && request.resource.data.keys().hasAll(
+             ['uid','studentName','gradeKey','taskId','taskTitle','points','status','submittedAt'])
+        && request.resource.data.status == 'pending'
+        && request.resource.data.submittedAt == request.time
+        && request.resource.data.gradeKey == myUser().gradeKey
+        && get(/databases/$(database)/documents/tasks/$(request.resource.data.taskId)).data.status == 'active'
+        && audienceOk(get(/databases/$(database)/documents/tasks/$(request.resource.data.taskId)).data.audience)
+        && get(/databases/$(database)/documents/tasks/$(request.resource.data.taskId)).data.points == request.resource.data.points
+        && get(/databases/$(database)/documents/tasks/$(request.resource.data.taskId)).data.title == request.resource.data.taskTitle;
+
+      // الطالب يقدر يعيد الإرسال بس لو الإثبات اتّرفض. مفيش اعتماد ذاتي.
+      allow update: if isAdmin() ||
+        (signedIn() && resource.data.uid == request.auth.uid
+          && resource.data.status == 'rejected'
+          && request.resource.data.status == 'pending'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','submittedAt'])
+          && request.resource.data.submittedAt == request.time);
+
+      allow delete: if isAdmin();
+    }
+
+    // صور الإثباتات (مستند منفصل عشان قائمة الإثباتات تفضل خفيفة)
+    match /proofImages/{proofId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+
+      allow create: if isApproved()
+        && request.resource.data.uid == request.auth.uid
+        && proofId.matches('.*_' + request.auth.uid)
+        && request.resource.data.keys().hasOnly(['uid','data'])
+        && request.resource.data.data is string
+        && request.resource.data.data.size() < 800000;
+
+      allow update: if isApproved()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid','data'])
+        && request.resource.data.data is string
+        && request.resource.data.data.size() < 800000
+        && exists(/databases/$(database)/documents/proofs/$(proofId))
+        && get(/databases/$(database)/documents/proofs/$(proofId)).data.status == 'rejected';
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------- الإشعارات ----------
+    match /notifications/{id} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ---------- ملاحظات الأدمن ----------
+    match /notes/{id} {
+      allow read: if isAdmin() || (isApproved() && audienceOk(resource.data.audience));
+      allow write: if isAdmin();
+    }
+
+    // ---------- سجل النشاط ----------
+    match /activity/{id} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isAdmin() ||
+        (signedIn() && request.resource.data.uid == request.auth.uid
+          && request.resource.data.type in ['signup','proof_submitted']
+          && request.resource.data.keys().hasOnly(['uid','userName','type','text','createdAt'])
+          && request.resource.data.createdAt == request.time);
+      allow update, delete: if false;
+    }
+  }
+}
