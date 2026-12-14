@@ -7,8 +7,8 @@
   <meta name="description" content="Study together. Earn points. Win!">
   <meta name="theme-color" content="#6d55e8">
   <link rel="manifest" href="manifest.json">
-  <link rel="icon" type="image/png" href="icons/icon-192.png">
-  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="icon-192.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
@@ -170,6 +170,12 @@
   <div class="scrim" id="scrim" data-act="menu-close"></div>
 
   <main id="view" class="view" tabindex="-1"></main>
+</div>
+
+<div id="install-bar" class="install-bar" hidden>
+  <span class="install-text"><svg class="ic"><use href="#i-download"/></svg> ثبّت Study Battle كتطبيق على جهازك</span>
+  <button class="btn primary sm" data-act="install">تثبيت التطبيق</button>
+  <button class="icon-btn" data-act="install-dismiss" aria-label="إخفاء"><svg class="ic"><use href="#i-x"/></svg></button>
 </div>
 
 <div id="modal-root"></div>
