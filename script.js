@@ -1476,3 +1476,49 @@ function init() {
   });
 }
 init();
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  });
+}
+
+let deferredPrompt = null;
+const installBtn = document.getElementById("btn-install");
+
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  deferredPrompt = e;
+  if (installBtn) {
+    installBtn.textContent = "تثبيت التطبيق";
+    installBtn.disabled = false;
+    installBtn.hidden = false;
+  }
+});
+
+installBtn?.addEventListener("click", async () => {
+  if (!deferredPrompt) return;
+  installBtn.disabled = true;
+  deferredPrompt.prompt();
+  const { outcome } = await deferredPrompt.userChoice;
+  deferredPrompt = null;
+  if (outcome === "accepted") {
+    installBtn.textContent = "تم تثبيت التطبيق";
+    setTimeout(() => {
+      installBtn.hidden = true;
+    }, 2000);
+  } else {
+    installBtn.disabled = false;
+  }
+});
+
+window.addEventListener("appinstalled", () => {
+  deferredPrompt = null;
+  if (installBtn) {
+    installBtn.textContent = "تم تثبيت التطبيق";
+    installBtn.hidden = false;
+    setTimeout(() => {
+      installBtn.hidden = true;
+    }, 2000);
+  }
+});
+
