@@ -1,6 +1,6 @@
 /* Service worker — بيخلّي الموقع يتثبّت كتطبيق ويفتح بسرعة.
    البيانات نفسها (Firebase) دايماً من النت، ومش بتتخزّن هنا. */
-const CACHE = "study-battle-v1";
+const CACHE = "study-battle-v2";
 const SHELL = [
   "./", "index.html", "style.css", "script.js", "firebase-config.js",
   "manifest.json", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"
