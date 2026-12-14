@@ -1476,21 +1476,7 @@ function init() {
   });
 }
 init();
-if ("serviceWorker" in navigator) {
-  window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
-  });
-}
-
-let deferredPrompt = null;
-const installBtn = document.getElementById("btn-install");
-
-window.addEventListener("beforeinstallprompt", (e) => {
-  e.preventDefault();
-  deferredPrompt = e;
-  if (installBtn) {
-    installBtn.textContent = "تثبيت التطبيق";
-    installBtn.disabled = false;
+;
     installBtn.hidden = false;
   }
 });
