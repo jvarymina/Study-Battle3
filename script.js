@@ -597,8 +597,20 @@ function toggleBell() {
 
 /* ---------- قائمة الملف الشخصي ---------- */
 let deferredInstall = null;
-window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferredInstall = e; });
-window.addEventListener("appinstalled", () => { deferredInstall = null; });
+const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+function updateInstallBar() {
+  const bar = $("#install-bar");
+  if (!bar) return;
+  let dismissed = false;
+  try { dismissed = sessionStorage.getItem("sb_install_dismissed") === "1"; } catch (e) { /* ignore */ }
+  bar.hidden = !deferredInstall || dismissed || isStandalone();
+}
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferredInstall = e; updateInstallBar(); });
+window.addEventListener("appinstalled", () => {
+  deferredInstall = null;
+  updateInstallBar();
+  toast("تم تثبيت التطبيق ✅", "ok");
+});
 
 function renderProfilePop() {
   const m = S.me;
@@ -1374,7 +1386,18 @@ const ACT = {
   "profile-menu": () => toggleProfile(),
   "switch-mode": () => setMode(S.mode === "admin" ? "student" : "admin"),
   "edit-profile": () => { closePopovers(); editProfileModal(); },
-  install: async () => { closePopovers(); if (deferredInstall) { deferredInstall.prompt(); await deferredInstall.userChoice.catch(() => {}); deferredInstall = null; } },
+  install: async () => {
+    closePopovers();
+    if (!deferredInstall) return;
+    const ev = deferredInstall;
+    ev.prompt();
+    const choice = await ev.userChoice.catch(() => null);
+    if (choice && choice.outcome === "accepted") { deferredInstall = null; updateInstallBar(); }
+  },
+  "install-dismiss": () => {
+    try { sessionStorage.setItem("sb_install_dismissed", "1"); } catch (e) { /* ignore */ }
+    updateInstallBar();
+  },
   logout: async () => { closePopovers(); try { await signOut(auth); } catch (e) { toast(friendly(e), "bad"); } },
   pick: (el) => { const t = document.getElementById(el.dataset.target); if (t) t.click(); },
   chip: (el) => { S.q[el.dataset.key] = el.dataset.val; mountView(true); },
