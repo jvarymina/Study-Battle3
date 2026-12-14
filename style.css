@@ -384,3 +384,9 @@ html, body { max-width: 100%; overflow-x: hidden; }
   .nav-open .sidebar { visibility: visible; box-shadow: var(--shadow-lg); transition: transform .25s ease; }
   .mode-pill { display: none; }
 }
+
+/* ===== شريط تثبيت التطبيق ===== */
+.install-bar { position: fixed; z-index: 60; inset-inline: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); max-width: 520px; margin-inline: auto; display: flex; align-items: center; gap: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-lg); padding: 8px 10px 8px 8px; animation: pop .25s ease; }
+.install-bar .install-text { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: .9rem; }
+.install-bar .install-text .ic { color: var(--primary); }
+body[data-screen="splash"] .install-bar { display: none; }
