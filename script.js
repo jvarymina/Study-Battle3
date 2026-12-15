@@ -25,9 +25,18 @@ const EMAIL_DOMAIN = "studybattle.app";
 const toEmail = (u) => `${String(u).trim().toLowerCase()}@${EMAIL_DOMAIN}`;
 const USERNAME_RE = /^[a-z0-9_.]{3,20}$/;
 
-const GRADE_NAMES = ["الأول", "الثاني", "الثالث", "الرابع", "الخامس", "السادس", "السابع", "الثامن", "التاسع", "العاشر", "الحادي عشر", "الثاني عشر"];
+/* من الصف الأول الابتدائي (g1) إلى الصف الثالث الثانوي (g12) */
+const GRADE_NAMES = [
+  "الأول الابتدائي", "الثاني الابتدائي", "الثالث الابتدائي",
+  "الرابع الابتدائي", "الخامس الابتدائي", "السادس الابتدائي",
+  "الأول الإعدادي", "الثاني الإعدادي", "الثالث الإعدادي",
+  "الأول الثانوي", "الثاني الثانوي", "الثالث الثانوي"
+];
 const GRADE_KEYS = GRADE_NAMES.map((_, i) => `g${i + 1}`);
-const gradeLabel = (k) => { const n = parseInt(String(k).slice(1), 10); return GRADE_NAMES[n - 1] ? `الصف ${GRADE_NAMES[n - 1]}` : "—"; };
+const gradeLabel = (k) => {
+  const n = parseInt(String(k).slice(1), 10);
+  return GRADE_NAMES[n - 1] ? `الصف ${GRADE_NAMES[n - 1]}` : "—";
+};
 
 let dtf, dayf;
 try {
@@ -57,11 +66,10 @@ if (isConfigured) {
 const S = {
   user: null, me: null, isAdmin: false, mode: "student", view: "home",
   appStarted: false, signingUp: false, welcomeShown: false,
-  data: {}, loaded: {}, errors: {}, unsubsData: [], unsubMe: null,
+  data: {}, loaded: {}, errors: {}, settings: {}, bonusRules: [], unsubsData: [], unsubMe: null,
   mounted: null, bellOpen: false, bellSeenAtOpen: 0,
-  q: { stuSearch: "", stuGrade: "", reqTab: "pending", taskFilter: "all", taskSearch: "", proofTab: "pending", proofSearch: "", actSearch: "" }
+  q: { stuSearch: "", stuGrade: "", reqTab: "pending", actSearch: "" }
 };
-const imgCache = new Map();
 
 /* ============================================================
    واجهة: Toasts / Modals
@@ -70,7 +78,9 @@ function toast(msg, type = "info") {
   const el = document.createElement("div");
   el.className = `toast ${type}`;
   el.textContent = msg;
-  $("#toast-root").appendChild(el);
+  const root = $("#toast-root");
+  if (!root) return;
+  root.appendChild(el);
   setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 300); }, type === "bad" ? 5200 : 3200);
 }
 
@@ -119,23 +129,6 @@ function confirmBox({ title, text, ok = "تأكيد", danger = false }) {
   });
 }
 
-function reasonBox() {
-  return new Promise((resolve) => {
-    let result = null;
-    openModal(`
-      <h2>رفض الإثبات</h2>
-      <p class="muted">اكتب سبب الرفض عشان الطالب يعرف يصلّح ويعيد الإرسال (اختياري).</p>
-      <textarea id="rs-text" maxlength="200" placeholder="مثال: الصورة مش واضحة، صوّر الصفحة كاملة"></textarea>
-      <div class="modal-actions">
-        <button class="btn ghost" data-close>إلغاء</button>
-        <button class="btn danger" id="rs-ok">رفض الإثبات</button>
-      </div>`, {
-      onMount: (el, close) => { $("#rs-ok", el).addEventListener("click", () => { result = $("#rs-text", el).value.trim(); close(); }); },
-      onClose: () => resolve(result)
-    });
-  });
-}
-
 async function run(btn, fn, okMsg) {
   if (btn) { btn.disabled = true; btn.classList.add("busy"); }
   try {
@@ -162,8 +155,8 @@ function friendly(e) {
     "auth/weak-password": "كلمة المرور ضعيفة، اكتب 6 أحرف على الأقل.",
     "auth/too-many-requests": "محاولات كتير. استنى شوية وجرّب تاني.",
     "auth/network-request-failed": "مفيش اتصال بالإنترنت. اتأكد من الشبكة وجرّب تاني.",
-    "auth/operation-not-allowed": "تسجيل الدخول بالإيميل/الباسورد مش مفعّل في Firebase (Authentication ← Sign-in method).",
-    "permission-denied": "الصلاحيات مرفوضة. غالباً قواعد الأمان لسه ما اتلصقتش أو الحساب مش معتمد.",
+    "auth/operation-not-allowed": "تسجيل الدخول بالإيميل/الباسورد مش مفعّل في Firebase.",
+    "permission-denied": "الصلاحيات مرفوضة في Firestore. راجع قواعد الأمان.",
     "unavailable": "الاتصال بالخادم ضعيف. جرّب تاني.",
     "failed-precondition": "العملية ما اتنفذتش. حدّث الصفحة وجرّب تاني."
   };
@@ -171,7 +164,7 @@ function friendly(e) {
 }
 
 /* ============================================================
-   الصور: ضغط في المتصفح (بدون Firebase Storage وبدون بطاقة دفع)
+   الصور الشخصية
    ============================================================ */
 function loadImage(file) {
   return new Promise((resolve, reject) => {
@@ -183,56 +176,24 @@ function loadImage(file) {
   });
 }
 
-async function compressImage(file, { maxDim = 1280, quality = 0.72, maxChars = 600000, square = false } = {}) {
+async function compressAvatar(file) {
   if (!file || !/^image\//.test(file.type)) throw new AppError("اختار صورة من فضلك.");
   const img = await loadImage(file);
-  let scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-  let q = quality;
-  for (let i = 0; i < 10; i++) {
+  let outDim = 160, q = 0.82;
+  for (let i = 0; i < 8; i++) {
     const c = document.createElement("canvas");
     const ctx = c.getContext("2d");
-    if (square) {
-      const side = Math.min(img.width, img.height);
-      const out = Math.round(Math.min(maxDim, side));
-      c.width = c.height = out;
-      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, out, out);
-      ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, out, out);
-    } else {
-      c.width = Math.max(1, Math.round(img.width * scale));
-      c.height = Math.max(1, Math.round(img.height * scale));
-      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
-      ctx.drawImage(img, 0, 0, c.width, c.height);
-    }
-    const out = c.toDataURL("image/jpeg", q);
-    if (out.length <= maxChars) return out;
-    if (q > 0.5) q -= 0.1; else { scale *= 0.8; maxDim = Math.round(maxDim * 0.8); }
+    const side = Math.min(img.width, img.height);
+    const out = Math.round(Math.min(outDim, side));
+    c.width = c.height = out;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, out, out);
+    ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, out, out);
+    const dataUrl = c.toDataURL("image/jpeg", q);
+    if (dataUrl.length <= 40000) return dataUrl;
+    if (q > 0.5) q -= 0.1; else outDim = Math.round(outDim * 0.8);
   }
   throw new AppError("الصورة كبيرة قوي. جرّب صورة أصغر.");
-}
-const compressProof = (f) => compressImage(f, { maxDim: 1280, quality: 0.72, maxChars: 600000 });
-const compressAvatar = (f) => compressImage(f, { maxDim: 160, quality: 0.82, maxChars: 40000, square: true });
-
-async function getProofImage(id) {
-  if (imgCache.has(id)) return imgCache.get(id);
-  const s = await getDoc(doc(db, "proofImages", id));
-  const data = s.exists() ? s.data().data : "";
-  if (data) imgCache.set(id, data);
-  return data;
-}
-
-function hydrateImages(root = document) {
-  $$("img[data-pimg]", root).forEach(async (img) => {
-    if (img.getAttribute("src") || img._loading) return;
-    img._loading = true;
-    try {
-      const d = await getProofImage(img.dataset.pimg);
-      if (d) img.src = d;
-      else img.replaceWith(Object.assign(document.createElement("div"), { className: "proof-ph", innerHTML: icon("image") + " لا توجد صورة" }));
-    } catch (e) {
-      console.error(e);
-      img.replaceWith(Object.assign(document.createElement("div"), { className: "proof-ph", textContent: "تعذّر تحميل الصورة" }));
-    }
-  });
 }
 
 /* ============================================================
@@ -244,11 +205,7 @@ function avatar(photo, name, size = 40) {
   if (photo) return `<img class="avatar" style="--s:${size}px" src="${esc(photo)}" alt="">`;
   return `<span class="avatar ph" style="--s:${size}px;--h:${hue(name)}">${esc(initials(name))}</span>`;
 }
-const BADGES = {
-  pending: ["بانتظار المراجعة", "warn", "clock"], approved: ["مقبول", "ok", "check"], rejected: ["مرفوض", "bad", "x"],
-  open: ["متاحة", "info", "zap"], closed: ["مغلقة", "muted", "x"]
-};
-const badge = (k) => { const b = BADGES[k]; return b ? `<span class="badge ${b[1]}">${icon(b[2])} ${b[0]}</span>` : ""; };
+const badge = (k, label = "", cls = "info") => `<span class="badge ${cls}">${esc(label || k)}</span>`;
 const emptyBox = (ic, title, text = "") => `<div class="empty">${icon(ic)}<h3>${esc(title)}</h3>${text ? `<p>${esc(text)}</p>` : ""}</div>`;
 const loadingBox = () => `<div class="loading"><div class="spinner"></div><span>جارٍ التحميل…</span></div>`;
 const pageHead = (title, sub = "", right = "") => `<div class="page-head"><div><h1>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>${right}</div>`;
@@ -264,7 +221,7 @@ function listenError(key, err) {
   S.errors[key] = err;
   if (!S._errToasted) {
     S._errToasted = true;
-    toast("تعذّر تحميل بعض البيانات. اتأكد إن قواعد الأمان اتلصقت صح في Firebase.", "bad");
+    toast("تعذّر تحميل بعض البيانات. اتأكد من صلاحيات Firestore.", "bad");
   }
   scheduleRender();
 }
@@ -288,28 +245,62 @@ function sub(key, queries) {
 
 function stopData() {
   S.unsubsData.forEach((u) => { try { u(); } catch (e) { /* ignore */ } });
-  S.unsubsData = []; S.data = {}; S.loaded = {}; S.errors = {}; S._errToasted = false; S.mounted = null;
+  S.unsubsData = [];
+  S.data = {};
+  S.loaded = {};
+  S.errors = {};
+  S.settings = {};
+  S.bonusRules = [];
+  S._errToasted = false;
+  S.mounted = null;
 }
 
 function startData() {
   stopData();
   const uid = S.user.uid;
   const col = (n) => collection(db, n);
+
   if (S.mode === "admin") {
     sub("users", [col("users")]);
     sub("notes", [query(col("notes"), orderBy("createdAt", "desc"))]);
-    sub("activity", [query(col("activity"), orderBy("createdAt", "desc"), limit(200))]);
+    // الأدمن يرى السجل الكامل للأنشطة
+    sub("activity", [query(col("activity"), orderBy("createdAt", "desc"), limit(300))]);
     sub("leaderboard", [col("leaderboard")]);
+    sub("curriculumItems", [query(col("curriculumItems"), orderBy("createdAt", "desc"))]);
+    sub("assessments", [query(col("assessments"), orderBy("createdAt", "desc"))]);
+    sub("quizzes", [query(col("quizzes"), orderBy("createdAt", "desc"))]);
+
+    S.unsubsData.push(onSnapshot(doc(db, "settings", "points"), (snap) => {
+      const d = snap.exists() ? snap.data() : {};
+      S.settings = d;
+      S.bonusRules = Array.isArray(d.bonusRules) ? d.bonusRules : [];
+      scheduleRender();
+    }, () => { S.settings = {}; S.bonusRules = []; }));
   } else {
     const tokens = ["all", S.me.gradeKey, `u:${uid}`];
     sub("notes", tokens.map((t) => query(col("notes"), where("audience", "array-contains", t))));
     sub("notifications", [query(col("notifications"), where("uid", "==", uid))]);
+    // كل طالب يرى نشاطه الشخصي ونقاطه الخاصة به فقط
     sub("activity", [query(col("activity"), where("uid", "==", uid))]);
     sub("leaderboard", [col("leaderboard")]);
-    // بيانات الطالب الخاصة (المرحلة 1)
-    ["studyTasks", "lessonSchedules", "timetables", "exams", "calendarEvents", "studySessions", "pointsHistory", "pointsDaily"]
+
+    ["studyTasks", "lessonSchedules", "timetables", "exams", "calendarEvents", "studySessions", "pointsHistory", "pointsDaily", "quizAttempts"]
       .forEach((c) => sub(c, [query(col(c), where("uid", "==", uid))]));
-    getDoc(doc(db, "settings", "points")).then((s) => { S.settings = s.exists() ? s.data() : {}; scheduleRender(); }).catch(() => { S.settings = {}; });
+
+    // المناهج والكتب والتقييمات والكويزات الخاصة بصف الطالب أو العامة
+    ["curriculumItems", "assessments", "quizzes"].forEach((c) => {
+      sub(c, [
+        query(col(c), where("gradeKey", "==", S.me.gradeKey)),
+        query(col(c), where("gradeKey", "==", "all"))
+      ]);
+    });
+
+    S.unsubsData.push(onSnapshot(doc(db, "settings", "points"), (snap) => {
+      const d = snap.exists() ? snap.data() : {};
+      S.settings = d;
+      S.bonusRules = Array.isArray(d.bonusRules) ? d.bonusRules : [];
+      scheduleRender();
+    }, () => { S.settings = {}; S.bonusRules = []; }));
   }
 }
 
@@ -452,15 +443,33 @@ function onMeChange() {
    ============================================================ */
 const NAV = {
   student: [
-    ["home", "الرئيسية", "home"], ["planner", "المهام اليومية", "check-circle"], ["focus", "وضع التركيز", "clock"],
-    ["schedule", "مواعيد الدروس", "calendar"], ["timetable", "جدول المذاكرة", "list"], ["calendar", "تقويمي", "calendar"],
-    ["exams", "الامتحانات", "file"], ["stats", "الإحصائيات", "activity"], ["achievements", "الإنجازات", "star"],
-    ["leaderboard", "المتصدرين", "award"], ["notes", "ملاحظات الأدمن", "file"], ["activity", "سجل نشاطي", "activity"],
+    ["home", "الرئيسية", "home"],
+    ["planner", "المهام اليومية", "check-circle"],
+    ["focus", "وضع التركيز", "clock"],
+    ["curriculum", "المناهج والكتب", "file"],
+    ["assessments", "التقييمات والأداءات", "list"],
+    ["quizzes", "الكويزات", "zap"],
+    ["schedule", "مواعيد الدروس", "calendar"],
+    ["timetable", "جدول المذاكرة", "list"],
+    ["calendar", "تقويمي", "calendar"],
+    ["exams", "الامتحانات", "file"],
+    ["stats", "الإحصائيات", "activity"],
+    ["achievements", "الإنجازات", "star"],
+    ["leaderboard", "المتصدرين", "award"],
+    ["notes", "ملاحظات الأدمن", "file"],
+    ["activity", "سجل نشاطي", "activity"],
     ["settings", "الإعدادات", "user"]
   ],
   admin: [
-    ["home", "لوحة التحكم", "grid"], ["requests", "طلبات التسجيل", "user-plus"], ["students", "الطلاب", "users"],
-    ["notes", "ملاحظات الأدمن", "file"], ["leaderboard", "المتصدرين", "award"], ["activity", "سجل النشاط", "activity"]
+    ["home", "لوحة التحكم", "grid"],
+    ["requests", "طلبات التسجيل", "user-plus"],
+    ["students", "الطلاب", "users"],
+    ["curriculum", "المناهج والكتب", "file"],
+    ["assessments", "التقييمات والأداءات", "list"],
+    ["quizzes", "الكويزات", "zap"],
+    ["notes", "ملاحظات الأدمن", "file"],
+    ["leaderboard", "المتصدرين", "award"],
+    ["activity", "سجل النشاط", "activity"]
   ]
 };
 
@@ -468,7 +477,7 @@ function startApp() {
   S.appStarted = true;
   const saved = localStorage.getItem(`sb_mode_${S.user.uid}`);
   S.mode = S.isAdmin ? (saved === "student" ? "student" : "admin") : "student";
-  S.q = { stuSearch: "", stuGrade: "", reqTab: "pending", taskFilter: "all", taskSearch: "", proofTab: "pending", proofSearch: "", actSearch: "" };
+  S.q = { stuSearch: "", stuGrade: "", reqTab: "pending", actSearch: "" };
   showScreen("app");
   startData();
   renderChrome();
@@ -479,7 +488,7 @@ function setMode(m) {
   if (!S.isAdmin || S.mode === m) return;
   S.mode = m;
   localStorage.setItem(`sb_mode_${S.user.uid}`, m);
-  S.q = { stuSearch: "", stuGrade: "", reqTab: "pending", taskFilter: "all", taskSearch: "", proofTab: "pending", proofSearch: "", actSearch: "" };
+  S.q = { stuSearch: "", stuGrade: "", reqTab: "pending", actSearch: "" };
   S.bellOpen = false;
   closePopovers();
   startData();
@@ -507,7 +516,6 @@ window.addEventListener("hashchange", route);
 
 /* ---------- الشريط العلوي والقائمة الجانبية ---------- */
 function pendingUsers() { return (S.data.users || []).filter((u) => u.status === "pending"); }
-function pendingProofs() { return (S.data.proofs || []).filter((p) => p.status === "pending"); }
 
 function renderChrome() {
   if (!S.me) return;
@@ -526,7 +534,7 @@ function renderChrome() {
     <div class="mode-name ${admin ? "admin" : "student"}">${icon(admin ? "shield" : "user")} Current Mode: ${admin ? "Admin" : "Student"}</div>
     ${S.isAdmin ? `<button class="btn sm soft" data-act="switch-mode">${icon("repeat")} ${admin ? "Switch to Student Mode" : "Switch to Admin Mode"}</button>` : ""}`;
 
-  const badges = admin ? { requests: pendingUsers().length, proofs: pendingProofs().length } : {};
+  const badges = admin ? { requests: pendingUsers().length } : {};
   $("#nav").innerHTML = NAV[S.mode].map(([k, label, ic]) =>
     `<a href="#/${k}" class="${S.view === k ? "active" : ""}" data-nav="${k}">${icon(ic)}<span>${label}</span>${badges[k] ? `<span class="nav-badge">${badges[k]}</span>` : ""}</a>`).join("");
 
@@ -544,42 +552,50 @@ function closePopovers() {
   if (S.me && S.appStarted) renderBellBadge();
 }
 
-/* ---------- الإشعارات ---------- */
-const NOTIF_ICON = { account_approved: "check-circle", proof_approved: "check-circle", proof_rejected: "x", points_added: "star", note: "file", task: "list" };
+/* ---------- الإشعارات (مصلّحة بالكامل) ---------- */
+const NOTIF_ICON = { account_approved: "check-circle", points_added: "star", note: "file", bonus_rule: "zap" };
 
 function bellItems() {
+  if (!S.me) return [];
   if (S.mode === "admin") {
     const items = [];
-    const pu = pendingUsers().length, pp = pendingProofs().length;
+    const pu = pendingUsers().length;
     if (pu) items.push({ ic: "user-plus", text: `${pu} طلب تسجيل جديد بانتظار الموافقة`, go: "requests", unread: true });
-    if (pp) items.push({ ic: "upload", text: `${pp} إثبات بانتظار المراجعة`, go: "proofs", unread: true });
     return items;
   }
   const base = Math.max(ms(S.me.approvedAt), ms(S.me.createdAt));
   const seen = S.bellOpen ? S.bellSeenAtOpen : ms(S.me.notifSeenAt);
   const items = [];
-  (S.data.notifications || []).forEach((n) => items.push({ ic: NOTIF_ICON[n.type] || "bell", text: n.text, t: ms(n.createdAt), go: n.type === "account_approved" ? "home" : "proofs" }));
+  (S.data.notifications || []).forEach((n) => items.push({
+    ic: NOTIF_ICON[n.type] || "bell",
+    text: n.text,
+    t: ms(n.createdAt),
+    go: n.type === "account_approved" ? "home" : "achievements"
+  }));
   (S.data.notes || []).filter((n) => ms(n.createdAt) > base)
     .forEach((n) => items.push({ ic: "file", text: "ملاحظة جديدة من الأدمن", t: ms(n.createdAt), go: "notes" }));
   items.sort((a, b) => b.t - a.t);
   const list = items.slice(0, 30).map((i) => ({ ...i, unread: i.t > seen }));
-  // تذكيرات (امتحانات قريبة، مهام متأخرة، مذاكرة اليوم) من features.js
-  const extra = S.extraBell ? S.extraBell() : [];
+  const extra = typeof S.extraBell === "function" ? S.extraBell() : [];
   return [...extra, ...list];
 }
 
 function renderBellBadge() {
-  const n = S.bellOpen ? 0 : bellItems().filter((i) => i.unread).length;
   const b = $("#bell-badge");
-  b.hidden = !n; b.textContent = n > 9 ? "9+" : n;
+  if (!b || !S.me) return;
+  const n = S.bellOpen ? 0 : bellItems().filter((i) => i.unread).length;
+  b.hidden = !n;
+  b.textContent = n > 9 ? "9+" : n;
 }
 
 function renderBellPop() {
+  const pop = $("#pop-bell");
+  if (!pop) return;
   const items = bellItems();
-  $("#pop-bell").innerHTML = `
+  pop.innerHTML = `
     <div class="pop-head">الإشعارات</div>
     ${items.length ? `<div class="pop-list">${items.map((i) => `
-      <a class="pop-item ${i.unread ? "unread" : ""}" href="#/${i.go}">
+      <a class="pop-item ${i.unread ? "unread" : ""}" href="#/${i.go}" data-act="bell-go">
         <span class="act-ic">${icon(i.ic)}</span>
         <span>${esc(i.text)}${i.t ? `<span class="when">${fmtDate(i.t)}</span>` : ""}</span>
       </a>`).join("")}</div>`
@@ -588,8 +604,13 @@ function renderBellPop() {
 
 function toggleBell() {
   const pop = $("#pop-bell");
-  if (!pop.hidden) { closePopovers(); renderChrome(); return; }
+  if (!pop || !S.me) return;
+  const wasHidden = pop.hidden;
   closePopovers();
+  if (!wasHidden) {
+    renderChrome();
+    return;
+  }
   S.bellOpen = true;
   S.bellSeenAtOpen = ms(S.me.notifSeenAt);
   renderBellPop();
@@ -618,6 +639,7 @@ window.addEventListener("appinstalled", () => {
 
 function renderProfilePop() {
   const m = S.me;
+  if (!m) return;
   $("#pop-profile").innerHTML = `
     <div class="profile-card">${avatar(m.photo, m.fullName, 72)}<div class="nm">${esc(m.fullName)}</div><span class="muted small" dir="ltr">@${esc(m.username)}</span></div>
     <dl class="profile-info" style="margin:0">
@@ -635,6 +657,7 @@ function renderProfilePop() {
 
 function toggleProfile() {
   const pop = $("#pop-profile");
+  if (!pop) return;
   const wasHidden = pop.hidden;
   closePopovers();
   if (wasHidden) { renderProfilePop(); pop.hidden = false; }
@@ -708,13 +731,67 @@ function maybeWelcome() {
 }
 
 /* ============================================================
-   سجل النشاط والإشعارات (كتابة)
+   سجل النشاط والإشعارات (لكل مستخدم سجله + الكامل للأدمن)
    ============================================================ */
 function logActivity(b, uid, userName, type, text) {
   b.set(doc(collection(db, "activity")), { uid, userName, type, text, createdAt: serverTimestamp() });
 }
 function notify(b, uid, type, text) {
   b.set(doc(collection(db, "notifications")), { uid, type, text, createdAt: serverTimestamp() });
+}
+
+/* ---------- قواعد النقاط التلقائية للأدمن ---------- */
+function bonusRuleModal() {
+  openModal(`
+    <h2>قاعدة نقاط تلقائية جديدة</h2>
+    <p class="muted small">حدد شرط إتمام أو مذاكرة، وأول ما الطالب يحققه يتسجّل في سجل نشاطه ونقاطه تلقائياً.</p>
+    <label class="field"><span>اسم القاعدة / الرسالة</span><input id="br-title" maxlength="100" placeholder="مثال: إتمام 5 مهام هذا الأسبوع"></label>
+    <div class="two-col">
+      <label class="field"><span>نوع الشرط</span>
+        <select id="br-metric">
+          <option value="tasksDone">عدد المهام المكتملة</option>
+          <option value="sessionsCount">عدد جلسات المذاكرة</option>
+          <option value="studyMin">إجمالي دقائق المذاكرة</option>
+        </select>
+      </label>
+      <label class="field"><span>العدد المطلوب</span><input id="br-target" type="number" min="1" max="500" value="5"></label>
+    </div>
+    <label class="field"><span>النقاط الممنوحة تلقائياً</span><input id="br-points" type="number" min="1" max="1000" value="25"></label>
+    <p class="form-error" id="br-err"></p>
+    <div class="modal-actions">
+      <button class="btn ghost" data-close>إلغاء</button>
+      <button class="btn primary" id="br-save">حفظ القاعدة</button>
+    </div>`, {
+    onMount: (el, close) => {
+      $("#br-save", el).addEventListener("click", (ev) => {
+        const err = $("#br-err", el); err.textContent = "";
+        const title = $("#br-title", el).value.trim();
+        const metric = $("#br-metric", el).value;
+        const target = parseInt($("#br-target", el).value, 10);
+        const points = parseInt($("#br-points", el).value, 10);
+        if (title.length < 2) { err.textContent = "اكتب اسم القاعدة."; return; }
+        if (!(target >= 1 && target <= 500)) { err.textContent = "العدد المطلوب من 1 إلى 500."; return; }
+        if (!(points >= 1 && points <= 1000)) { err.textContent = "النقاط من 1 إلى 1000."; return; }
+        run(ev.currentTarget, async () => {
+          const rule = { id: `rule_${Date.now()}`, title, metric, target, points, createdAt: Date.now() };
+          const next = [...(S.bonusRules || []), rule];
+          const b = writeBatch(db);
+          b.set(doc(db, "settings", "points"), { ...(S.settings || {}), bonusRules: next }, { merge: true });
+          logActivity(b, S.user.uid, S.me.fullName, "bonus_rule", `أضاف قاعدة نقاط تلقائية: "${title}" (+${points} نقطة عند ${target})`);
+          await b.commit();
+          close();
+        }, "تم حفظ القاعدة التلقائية");
+      });
+    }
+  });
+}
+
+async function deleteBonusRule(ruleId) {
+  const next = (S.bonusRules || []).filter((r) => r.id !== ruleId);
+  const b = writeBatch(db);
+  b.set(doc(db, "settings", "points"), { ...(S.settings || {}), bonusRules: next }, { merge: true });
+  logActivity(b, S.user.uid, S.me.fullName, "bonus_rule", "حذف قاعدة نقاط تلقائية");
+  await b.commit();
 }
 
 /* ============================================================
@@ -740,199 +817,7 @@ async function rejectUser(id) {
   await b.commit();
 }
 
-async function approveProof(pid) {
-  await runTransaction(db, async (tx) => {
-    const pref = doc(db, "proofs", pid);
-    const ps = await tx.get(pref);
-    if (!ps.exists()) throw new AppError("الإثبات ده مش موجود.");
-    const p = ps.data();
-    if (p.status === "approved") throw new AppError("الإثبات ده اتقبل قبل كده، والنقاط ما بتتحسبش مرتين.");
-    const uref = doc(db, "users", p.uid), lref = doc(db, "leaderboard", p.uid);
-    const us = await tx.get(uref), ls = await tx.get(lref);
-    if (!us.exists()) throw new AppError("حساب الطالب مش موجود.");
-    const u = us.data();
-    const pts = Number(p.points) || 0;
-    tx.update(pref, { status: "approved", reviewedAt: serverTimestamp(), reviewedBy: S.user.uid, adminComment: "" });
-    tx.update(uref, { points: increment(pts) });
-    if (ls.exists()) tx.update(lref, { points: increment(pts) });
-    else tx.set(lref, { uid: p.uid, name: u.fullName, gradeKey: u.gradeKey, points: (u.points || 0) + pts, photo: u.photo || "" });
-    tx.set(doc(collection(db, "activity")), { uid: p.uid, userName: u.fullName, type: "proof_approved", text: `تمت الموافقة على إثبات "${p.taskTitle}"`, createdAt: serverTimestamp() });
-    tx.set(doc(collection(db, "activity")), { uid: p.uid, userName: u.fullName, type: "points_added", text: `أُضيفت ${pts} نقطة (مهمة: ${p.taskTitle})`, createdAt: serverTimestamp() });
-    tx.set(doc(collection(db, "notifications")), { uid: p.uid, type: "proof_approved", text: `تم قبول إثبات "${p.taskTitle}" وأُضيفت لك ${pts} نقطة 🎉`, createdAt: serverTimestamp() });
-  });
-}
-
-async function rejectProof(pid, reason) {
-  await runTransaction(db, async (tx) => {
-    const pref = doc(db, "proofs", pid);
-    const ps = await tx.get(pref);
-    if (!ps.exists()) throw new AppError("الإثبات ده مش موجود.");
-    const p = ps.data();
-    if (p.status === "approved") throw new AppError("الإثبات ده اتقبل قبل كده وما ينفعش يتّرفض.");
-    tx.update(pref, { status: "rejected", reviewedAt: serverTimestamp(), reviewedBy: S.user.uid, adminComment: reason || "" });
-    tx.set(doc(collection(db, "activity")), { uid: p.uid, userName: p.studentName, type: "proof_rejected", text: `تم رفض إثبات "${p.taskTitle}"${reason ? ` — ${reason}` : ""}`, createdAt: serverTimestamp() });
-    tx.set(doc(collection(db, "notifications")), { uid: p.uid, type: "proof_rejected", text: `تم رفض إثبات "${p.taskTitle}"${reason ? `: ${reason}` : ""}. تقدر تعيد الإرسال.`, createdAt: serverTimestamp() });
-  });
-}
-
-/* ============================================================
-   عمليات الطالب
-   ============================================================ */
-async function submitProof(task, dataUrl) {
-  const uid = S.user.uid, pid = `${task.id}_${uid}`;
-  const existing = (S.data.proofs || []).find((p) => p.id === pid);
-  if (existing && existing.status !== "rejected") throw new AppError("أنت بعتّ إثبات للمهمة دي قبل كده.");
-  const b = writeBatch(db);
-  b.set(doc(db, "proofImages", pid), { uid, data: dataUrl });
-  if (existing) b.update(doc(db, "proofs", pid), { status: "pending", submittedAt: serverTimestamp() });
-  else b.set(doc(db, "proofs", pid), {
-    uid, studentName: S.me.fullName, gradeKey: S.me.gradeKey, taskId: task.id, taskTitle: task.title,
-    points: task.points, status: "pending", submittedAt: serverTimestamp()
-  });
-  b.set(doc(collection(db, "activity")), { uid, userName: S.me.fullName, type: "proof_submitted", text: `أرسل إثبات مهمة "${task.title}"`, createdAt: serverTimestamp() });
-  await b.commit();
-  imgCache.set(pid, dataUrl);
-}
-
-function submitProofModal(taskId) {
-  const task = (S.data.tasks || []).find((t) => t.id === taskId);
-  if (!task) return;
-  let dataUrl = null;
-  openModal(`
-    <h2>إرسال إثبات</h2>
-    <p><b>${esc(task.title)}</b> <span class="pts">+${task.points}</span></p>
-    <p class="muted small">صوّر شغلك أو اختار صورة من المعرض. لازم الصورة تكون واضحة عشان الأدمن يقدر يراجعها.</p>
-    <div class="pick-row">
-      <button class="btn soft" data-act="pick" data-target="pf-camera">${icon("camera")} الكاميرا</button>
-      <button class="btn soft" data-act="pick" data-target="pf-gallery">${icon("image")} المعرض</button>
-    </div>
-    <input type="file" id="pf-camera" accept="image/*" capture="environment" hidden>
-    <input type="file" id="pf-gallery" accept="image/*" hidden>
-    <div class="preview" id="pf-preview"></div>
-    <div class="modal-actions">
-      <button class="btn ghost" data-close>إلغاء</button>
-      <button class="btn primary" id="pf-send" disabled>${icon("upload")} إرسال الإثبات</button>
-    </div>`, {
-    noFocus: true,
-    onMount: (el, close) => {
-      const onFile = async (ev) => {
-        const f = ev.target.files[0]; ev.target.value = "";
-        if (!f) return;
-        const prev = $("#pf-preview", el);
-        prev.innerHTML = `<div class="loading" style="padding:20px"><div class="spinner"></div><span>بنجهّز الصورة…</span></div>`;
-        $("#pf-send", el).disabled = true;
-        try {
-          dataUrl = await compressProof(f);
-          prev.innerHTML = `<img src="${dataUrl}" alt="معاينة الصورة">`;
-          $("#pf-send", el).disabled = false;
-        } catch (e) { dataUrl = null; prev.innerHTML = ""; toast(friendly(e), "bad"); }
-      };
-      $("#pf-camera", el).addEventListener("change", onFile);
-      $("#pf-gallery", el).addEventListener("change", onFile);
-      $("#pf-send", el).addEventListener("click", (ev) => run(ev.currentTarget, async () => {
-        if (!dataUrl) throw new AppError("اختار صورة الأول.");
-        await submitProof(task, dataUrl);
-        close();
-      }, "اتبعت الإثبات وبانتظار مراجعة الأدمن"));
-    }
-  });
-}
-
-/* ============================================================
-   نماذج الأدمن: المهام والملاحظات
-   ============================================================ */
 function approvedStudents() { return (S.data.users || []).filter((u) => u.status === "approved").sort((a, b) => a.fullName.localeCompare(b.fullName, "ar")); }
-
-function taskModal(taskId) {
-  const t = taskId ? (S.data.tasks || []).find((x) => x.id === taskId) : null;
-  const students = approvedStudents();
-  const selected = new Set(t && t.audienceType === "selected" ? t.audience.filter((a) => a.startsWith("u:")).map((a) => a.slice(2)) : []);
-  const type = t ? t.audienceType : "all";
-  openModal(`
-    <h2>${t ? "تعديل المهمة" : "مهمة جديدة"}</h2>
-    <label class="field"><span>عنوان المهمة</span><input id="tk-title" maxlength="100" value="${esc(t ? t.title : "")}" placeholder="مثال: حل تمارين الوحدة الثالثة"></label>
-    <label class="field"><span>وصف المهمة</span><textarea id="tk-desc" maxlength="1000" placeholder="اكتب تفاصيل المطلوب…">${esc(t ? t.description : "")}</textarea></label>
-    <div class="two-col">
-      <label class="field"><span>عدد النقاط</span><input id="tk-points" type="number" min="1" max="1000" step="1" value="${t ? t.points : 10}"></label>
-      <label class="field"><span>موعد التسليم (اختياري)</span><input id="tk-due" type="date" value="${esc(t ? t.dueDate || "" : "")}"></label>
-    </div>
-    <div class="field"><span>تظهر المهمة لـ</span>
-      <div class="radio-row">
-        <label><input type="radio" name="tk-aud" value="all" ${type === "all" ? "checked" : ""}> كل الطلاب</label>
-        <label><input type="radio" name="tk-aud" value="grade" ${type === "grade" ? "checked" : ""}> صف معيّن</label>
-        <label><input type="radio" name="tk-aud" value="selected" ${type === "selected" ? "checked" : ""}> طلاب محددين</label>
-      </div>
-    </div>
-    <div id="tk-grade-box" ${type === "grade" ? "" : "hidden"}>
-      <label class="field"><span>الصف</span><select id="tk-grade">${GRADE_KEYS.map((k) => `<option value="${k}" ${t && t.grade === k ? "selected" : ""}>${gradeLabel(k)}</option>`).join("")}</select></label>
-    </div>
-    <div id="tk-sel-box" ${type === "selected" ? "" : "hidden"}>
-      <div class="search" style="margin-bottom:8px">${icon("search")}<input id="tk-find" placeholder="ابحث عن طالب…"></div>
-      <div class="picker" id="tk-picker"></div>
-      <p class="muted small" id="tk-count"></p>
-    </div>
-    ${t ? `<label class="field"><span>حالة المهمة</span><select id="tk-status"><option value="active" ${t.status === "active" ? "selected" : ""}>نشطة (الطلاب يقدروا يرسلوا إثبات)</option><option value="closed" ${t.status === "closed" ? "selected" : ""}>مغلقة</option></select></label>` : ""}
-    <p class="form-error" id="tk-error"></p>
-    <div class="modal-actions">
-      <button class="btn ghost" data-close>إلغاء</button>
-      <button class="btn primary" id="tk-save">${t ? "حفظ التعديلات" : "إنشاء المهمة"}</button>
-    </div>`, {
-    cls: "wide",
-    onMount: (el, close) => {
-      const drawPicker = () => {
-        const f = $("#tk-find", el).value.trim().toLowerCase();
-        const list = students.filter((s) => !f || s.fullName.toLowerCase().includes(f) || s.username.includes(f));
-        $("#tk-picker", el).innerHTML = list.length ? list.map((s) => `
-          <label><input type="checkbox" value="${s.id}" ${selected.has(s.id) ? "checked" : ""}> ${esc(s.fullName)} <span class="muted small" dir="ltr">@${esc(s.username)} · ${gradeLabel(s.gradeKey)}</span></label>`).join("")
-          : `<p class="muted small" style="padding:8px">لا يوجد طلاب.</p>`;
-        $("#tk-count", el).textContent = `تم اختيار ${selected.size} طالب`;
-      };
-      drawPicker();
-      $("#tk-find", el).addEventListener("input", drawPicker);
-      $("#tk-picker", el).addEventListener("change", (e) => {
-        if (e.target.type !== "checkbox") return;
-        e.target.checked ? selected.add(e.target.value) : selected.delete(e.target.value);
-        $("#tk-count", el).textContent = `تم اختيار ${selected.size} طالب`;
-      });
-      $$("input[name=tk-aud]", el).forEach((r) => r.addEventListener("change", () => {
-        const v = $("input[name=tk-aud]:checked", el).value;
-        $("#tk-grade-box", el).hidden = v !== "grade"; $("#tk-sel-box", el).hidden = v !== "selected";
-      }));
-      $("#tk-save", el).addEventListener("click", (ev) => {
-        const err = $("#tk-error", el); err.textContent = "";
-        const title = $("#tk-title", el).value.trim(), desc = $("#tk-desc", el).value.trim();
-        const points = parseInt($("#tk-points", el).value, 10), due = $("#tk-due", el).value;
-        const aud = $("input[name=tk-aud]:checked", el).value;
-        if (title.length < 2) { err.textContent = "اكتب عنوان للمهمة."; return; }
-        if (!(points >= 1 && points <= 1000)) { err.textContent = "النقاط لازم تكون من 1 إلى 1000."; return; }
-        let audience, label, grade = "", usernames = [];
-        if (aud === "all") { audience = ["all"]; label = "كل الطلاب"; }
-        else if (aud === "grade") { grade = $("#tk-grade", el).value; audience = [grade]; label = gradeLabel(grade); }
-        else {
-          if (!selected.size) { err.textContent = "اختار طالب واحد على الأقل."; return; }
-          const picked = students.filter((s) => selected.has(s.id));
-          audience = picked.map((s) => `u:${s.id}`); usernames = picked.map((s) => s.username);
-          label = picked.length <= 3 ? picked.map((s) => s.fullName).join("، ") : `${picked.length} طلاب محددين`;
-        }
-        const status = t ? $("#tk-status", el).value : "active";
-        run(ev.currentTarget, async () => {
-          const b = writeBatch(db);
-          const fields = { title, description: desc, points, audienceType: aud, audience, audienceLabel: label, grade, usernames, dueDate: due || "", status, updatedAt: serverTimestamp() };
-          if (t) {
-            b.update(doc(db, "tasks", t.id), fields);
-            logActivity(b, S.user.uid, S.me.fullName, "task_updated", `عدّل المهمة "${title}"`);
-          } else {
-            const ref = doc(collection(db, "tasks"));
-            b.set(ref, { ...fields, createdAt: serverTimestamp(), createdBy: S.user.uid });
-            logActivity(b, S.user.uid, S.me.fullName, "task_created", `أنشأ مهمة جديدة "${title}" (${points} نقطة)`);
-          }
-          await b.commit();
-          close();
-        }, t ? "تم حفظ التعديلات" : "تم إنشاء المهمة");
-      });
-    }
-  });
-}
 
 function noteModal(prefUid = "") {
   const students = approvedStudents();
@@ -984,121 +869,15 @@ function noteModal(prefUid = "") {
 }
 
 /* ============================================================
-   صفحات الطالب
+   صفحات مشتركة / طالب / أدمن
    ============================================================ */
 const VIEWS = { student: {}, admin: {} };
-
-function proofsByTask() { const m = {}; (S.data.proofs || []).forEach((p) => { m[p.taskId] = p; }); return m; }
-function taskState(t, p) { return p ? p.status : t.status === "closed" ? "closed" : "open"; }
 function leaderboardSorted() { return [...(S.data.leaderboard || [])].sort((a, b) => (b.points || 0) - (a.points || 0) || String(a.name).localeCompare(String(b.name), "ar")); }
 
-function taskCard(t) {
-  const p = t.proof, st = t.state;
-  const due = t.dueDate ? `<span class="${t.dueDate < todayStr() && st === "open" ? "late" : ""}">${icon("calendar")} التسليم: ${fmtDay(t.dueDate)}${t.dueDate < todayStr() && st === "open" ? " (متأخرة)" : ""}</span>` : "";
-  let action = "";
-  if (st === "open") action = `<button class="btn primary sm" data-act="submit-proof" data-id="${t.id}">${icon("camera")} إرسال الإثبات</button>`;
-  else if (st === "rejected") action = `<button class="btn primary sm" data-act="submit-proof" data-id="${t.id}">${icon("repeat")} إعادة الإرسال</button>`;
-  else if (st === "approved") action = `<span class="badge ok">${icon("star")} حصلت على ${p.points} نقطة</span>`;
-  return `
-    <article class="card task">
-      <div class="task-head"><h3>${esc(t.title)}</h3><span class="pts">+${t.points}</span></div>
-      ${t.description ? `<p class="desc">${esc(t.description)}</p>` : ""}
-      <div class="meta">${due}<span>${icon("users")} ${esc(t.audienceLabel || "")}</span></div>
-      ${st === "rejected" && p.adminComment ? `<div class="reason">سبب الرفض: ${esc(p.adminComment)}</div>` : ""}
-      <div class="task-foot">${badge(st)}${action}</div>
-    </article>`;
-}
-
-function studentTaskList() {
-  const pm = proofsByTask();
-  return (S.data.tasks || []).map((t) => ({ ...t, proof: pm[t.id] || null, state: taskState(t, pm[t.id]) }));
-}
-
-VIEWS.student.home = {
-  needs: ["tasks", "proofs", "leaderboard"],
-  render() {
-    const tasks = studentTaskList();
-    const open = tasks.filter((t) => t.state === "open" || t.state === "rejected");
-    const lb = leaderboardSorted();
-    const rank = lb.findIndex((x) => x.id === S.user.uid) + 1;
-    const pending = (S.data.proofs || []).filter((p) => p.status === "pending").length;
-    const notes = [...(S.data.notes || [])].sort((a, b) => ms(b.createdAt) - ms(a.createdAt)).slice(0, 2);
-    open.sort((a, b) => (a.dueDate || "9999").localeCompare(b.dueDate || "9999") || ms(b.createdAt) - ms(a.createdAt));
-    return `
-      <div class="card hero-card">
-        ${avatar(S.me.photo, S.me.fullName, 64)}
-        <div><h2>أهلاً يا ${esc(firstName(S.me.fullName))} 👋</h2><p>${gradeLabel(S.me.gradeKey)} — خلّينا نكسب نقاط النهارده!</p></div>
-        <div class="big-pts"><b>${S.me.points || 0}</b>نقطة</div>
-      </div>
-      <div class="grid stats">
-        ${statBox("award", rank ? `#${rank}` : "—", "ترتيبك في المتصدرين")}
-        ${statBox("list", open.length, "مهام متاحة", "warn")}
-        ${statBox("clock", pending, "بانتظار المراجعة")}
-        ${statBox("check-circle", (S.data.proofs || []).filter((p) => p.status === "approved").length, "إثباتات مقبولة", "ok")}
-      </div>
-      <div class="section-title"><span>مهام محتاجة تنفيذ</span><a href="#/tasks" class="small">عرض الكل</a></div>
-      ${open.length ? `<div class="grid cards">${open.slice(0, 4).map(taskCard).join("")}</div>` : emptyBox("check-circle", "مفيش مهام متاحة دلوقتي", "كل حاجة خلصت. استنى مهام جديدة من الأدمن.")}
-      ${notes.length ? `<div class="section-title"><span>آخر ملاحظات الأدمن</span><a href="#/notes" class="small">عرض الكل</a></div><div class="list">${notes.map(noteCard).join("")}</div>` : ""}`;
-  }
-};
-
-function taskFilterList() {
-  let list = studentTaskList();
-  const f = S.q.taskFilter, q = S.q.taskSearch.trim().toLowerCase();
-  if (f === "todo") list = list.filter((t) => t.state === "open" || t.state === "rejected");
-  else if (f !== "all") list = list.filter((t) => t.state === f);
-  if (q) list = list.filter((t) => t.title.toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q));
-  const rank = { open: 0, rejected: 0, pending: 1, approved: 2, closed: 3 };
-  return list.sort((a, b) => rank[a.state] - rank[b.state] || ms(b.createdAt) - ms(a.createdAt));
-}
-
-VIEWS.student.tasks = {
-  needs: ["tasks", "proofs"],
-  render() {
-    const all = studentTaskList();
-    const cnt = (f) => f === "all" ? all.length : f === "todo" ? all.filter((t) => t.state === "open" || t.state === "rejected").length : all.filter((t) => t.state === f).length;
-    const chips = [["all", "الكل"], ["todo", "محتاجة تنفيذ"], ["pending", "قيد المراجعة"], ["approved", "مقبولة"], ["closed", "مغلقة"]];
-    return `
-      ${pageHead("مهامي", "المهام المخصصة ليك فقط")}
-      <div class="chips">${chips.map(([k, l]) => `<button class="chip ${S.q.taskFilter === k ? "active" : ""}" data-act="chip" data-key="taskFilter" data-val="${k}">${l}<span class="n">${cnt(k)}</span></button>`).join("")}</div>
-      <div class="toolbar"><div class="search">${icon("search")}<input data-filter="taskSearch" value="${esc(S.q.taskSearch)}" placeholder="ابحث في المهام…"></div></div>
-      <div id="list">${this.list()}</div>`;
-  },
-  list() {
-    const l = taskFilterList();
-    return l.length ? `<div class="grid cards">${l.map(taskCard).join("")}</div>` : emptyBox("list", "مفيش مهام هنا", "جرّب تغيّر الفلتر أو البحث.");
-  },
-  update() { $("#list").innerHTML = this.list(); }
-};
-
-VIEWS.student.proofs = {
-  needs: ["proofs"],
-  render() {
-    const list = [...(S.data.proofs || [])].sort((a, b) => ms(b.submittedAt) - ms(a.submittedAt));
-    return `
-      ${pageHead("إثباتاتي", "حالة كل إثبات بعتّه")}
-      ${list.length ? `<div class="list">${list.map((p) => `
-        <div class="row">
-          <span class="act-ic ${p.status === "approved" ? "ok" : p.status === "rejected" ? "bad" : "warn"}">${icon(BADGES[p.status][2])}</span>
-          <div class="grow"><div class="title">${esc(p.taskTitle)}</div>
-            <div class="sub">${fmtDate(p.submittedAt)} · ${p.points} نقطة</div>
-            ${p.status === "rejected" && p.adminComment ? `<div class="reason" style="margin:6px 0 0">سبب الرفض: ${esc(p.adminComment)}</div>` : ""}</div>
-          ${badge(p.status)}
-          <button class="btn ghost sm" data-act="view-proof" data-id="${p.id}">${icon("image")} عرض</button>
-        </div>`).join("")}</div>` : emptyBox("upload", "لسه ما بعتّش أي إثبات", "ابدأ من صفحة المهام.")}`;
-  }
-};
-
-VIEWS.student.leaderboard = {
-  needs: ["leaderboard", "proofs"],
-  render() { return leaderboardHtml(true); }
-};
-
-function leaderboardHtml(showMine) {
+function leaderboardHtml() {
   const lb = leaderboardSorted();
   const medals = ["🥇", "🥈", "🥉"];
   const top = lb.slice(0, 3);
-  const mine = showMine ? (S.data.proofs || []).filter((p) => p.status === "approved").sort((a, b) => ms(b.reviewedAt) - ms(a.reviewedAt)) : [];
   return `
     ${pageHead("لوحة المتصدرين", "ترتيب الطلاب حسب النقاط")}
     ${lb.length ? `
@@ -1110,29 +889,32 @@ function leaderboardHtml(showMine) {
         ${avatar(u.photo, u.name, 40)}
         <div class="grow"><div class="title">${esc(u.name)}${u.id === S.user.uid ? " (أنت)" : ""}</div><div class="sub">${gradeLabel(u.gradeKey)}</div></div>
         <span class="pts-num">${u.points || 0} نقطة</span>
-      </div>`).join("")}</div>` : emptyBox("award", "اللوحة فاضية لسه", "أول ما الطلاب يكسبوا نقاط هتظهر هنا.")}
-    ${showMine ? `
-      <div class="section-title"><span>المهام اللي كسبت منها نقاط</span><span class="badge info">${S.me.points || 0} نقطة</span></div>
-      ${mine.length ? `<div class="list">${mine.map((p) => `<div class="row"><span class="act-ic ok">${icon("star")}</span><div class="grow"><div class="title">${esc(p.taskTitle)}</div><div class="sub">${fmtDate(p.reviewedAt)}</div></div><span class="pts-num">+${p.points}</span></div>`).join("")}</div>` : `<p class="muted">لسه ما كسبتش نقاط. نفّذ مهمة وابعت إثباتها.</p>`}` : ""}`;
+      </div>`).join("")}</div>` : emptyBox("award", "اللوحة فاضية لسه", "أول ما الطلاب يكسبوا نقاط هتظهر هنا.")}`;
 }
 
-function noteCard(n) {
-  return `<article class="card note"><div class="row" style="border:0;padding:0;background:none"><div class="grow"><b>${icon("shield")} ${esc(n.authorName || "الأدمن")}</b> <span class="muted small">· ${fmtDate(n.createdAt)}</span></div><span class="badge info">${esc(n.audienceLabel || "")}</span></div><p>${esc(n.text)}</p></article>`;
+function noteCard(n, canDelete = false) {
+  return `<article class="card note"><div class="row" style="border:0;padding:0;background:none"><div class="grow"><b>${icon("shield")} ${esc(n.authorName || "الأدمن")}</b> <span class="muted small">· ${fmtDate(n.createdAt)}</span></div><span class="badge info">${esc(n.audienceLabel || "")}</span>${canDelete ? `<button class="btn danger-soft sm" data-act="note-delete" data-id="${n.id}">${icon("trash")}</button>` : ""}</div><p>${esc(n.text)}</p></article>`;
 }
 
 VIEWS.student.notes = {
   needs: ["notes"],
   render() {
     const list = [...(S.data.notes || [])].sort((a, b) => ms(b.createdAt) - ms(a.createdAt));
-    return `${pageHead("ملاحظات الأدمن", "رسائل موجّهة ليك")}${list.length ? `<div class="list">${list.map(noteCard).join("")}</div>` : emptyBox("file", "مفيش ملاحظات لحد دلوقتي")}`;
+    return `${pageHead("ملاحظات الأدمن", "رسائل موجّهة ليك")}${list.length ? `<div class="list">${list.map((n) => noteCard(n, false)).join("")}</div>` : emptyBox("file", "مفيش ملاحظات لحد دلوقتي")}`;
   }
 };
 
 const ACT_ICONS = {
-  signup: ["user-plus", ""], account_approved: ["check-circle", "ok"], account_rejected: ["x", "bad"], task_created: ["plus", ""],
-  task_updated: ["edit", ""], task_deleted: ["trash", "bad"], proof_submitted: ["upload", "warn"], proof_approved: ["check-circle", "ok"],
-  proof_rejected: ["x", "bad"], points_added: ["star", "ok"], note_created: ["file", ""]
+  signup: ["user-plus", ""],
+  account_approved: ["check-circle", "ok"],
+  account_rejected: ["x", "bad"],
+  points_added: ["star", "ok"],
+  note_created: ["file", ""],
+  bonus_rule: ["zap", "ok"],
+  item_added: ["plus", ""],
+  item_deleted: ["trash", "bad"]
 };
+
 function activityRows(list, withName) {
   return list.length ? `<div class="list">${list.map((a) => {
     const [ic, cls] = ACT_ICONS[a.type] || ["activity", ""];
@@ -1142,12 +924,18 @@ function activityRows(list, withName) {
 
 VIEWS.student.activity = {
   needs: ["activity"],
-  render() { return `${pageHead("سجل نشاطي", "كل اللي حصل في حسابك")}${activityRows([...(S.data.activity || [])].sort((a, b) => ms(b.createdAt) - ms(a.createdAt)), false)}`; }
+  render() {
+    const list = [...(S.data.activity || [])].sort((a, b) => ms(b.createdAt) - ms(a.createdAt));
+    return `${pageHead("سجل نشاطي", "سجل نشاطك ونقاطك الشخصية فقط")}${activityRows(list, false)}`;
+  }
 };
 
-/* ============================================================
-   صفحات الأدمن
-   ============================================================ */
+VIEWS.student.leaderboard = {
+  needs: ["leaderboard"],
+  render() { return leaderboardHtml(); }
+};
+
+/* ---------- صفحات الأدمن ---------- */
 VIEWS.admin.home = {
   needs: ["users", "activity", "leaderboard"],
   render() {
@@ -1155,6 +943,7 @@ VIEWS.admin.home = {
     const approved = users.filter((u) => u.status === "approved");
     const totalPts = approved.reduce((s, u) => s + (u.points || 0), 0);
     const act = [...(S.data.activity || [])].sort((a, b) => ms(b.createdAt) - ms(a.createdAt)).slice(0, 8);
+    const rules = S.bonusRules || [];
     return `
       <div class="card hero-card">
         ${avatar(S.me.photo, S.me.fullName, 64)}
@@ -1165,12 +954,20 @@ VIEWS.admin.home = {
         ${statBox("user-plus", pendingUsers().length, "طلبات تسجيل جديدة", "warn")}
         ${statBox("star", totalPts, "إجمالي النقاط الموزّعة", "ok")}
       </div>
-      <div class="actions" style="margin-bottom:6px">
+      <div class="actions" style="margin-bottom:14px">
         <a class="btn primary" href="#/requests">${icon("user-plus")} طلبات التسجيل</a>
         <a class="btn soft" href="#/students">${icon("users")} الطلاب</a>
         <button class="btn soft" data-act="note-new">${icon("file")} ملاحظة جديدة</button>
+        <button class="btn soft" data-act="bonus-rule-new">${icon("zap")} قاعدة نقاط تلقائية</button>
       </div>
-      <div class="section-title"><span>آخر الأنشطة</span><a class="small" href="#/activity">عرض الكل</a></div>
+      <div class="section-title"><span>قواعد النقاط التلقائية</span></div>
+      ${rules.length ? `<div class="list">${rules.map((r) => `
+        <div class="row">
+          <span class="act-ic ok">${icon("zap")}</span>
+          <div class="grow"><div class="title">${esc(r.title)}</div><div class="sub">الهدف: ${r.target} · المكافأة: +${r.points} نقطة</div></div>
+          <button class="btn danger-soft sm" data-act="bonus-rule-del" data-id="${esc(r.id)}">${icon("trash")}</button>
+        </div>`).join("")}</div>` : `<p class="muted small">لا توجد قواعد نقاط تلقائية مضافة بعد.</p>`}
+      <div class="section-title"><span>آخر الأنشطة (السجل الكامل)</span><a class="small" href="#/activity">عرض الكل</a></div>
       ${activityRows(act, true)}`;
   }
 };
@@ -1226,7 +1023,7 @@ function studentsHtml() {
 VIEWS.admin.students = {
   needs: ["users"],
   render() {
-    return `${pageHead("الطلاب", "الطلاب المعتمدين مقسّمين حسب الصف")}
+    return `${pageHead("الطلاب", "الطلاب المعتمدين مقسّمين حسب الصف من أولى ابتدائي لتالتة ثانوي")}
       <div class="toolbar">
         <div class="search">${icon("search")}<input data-filter="stuSearch" value="${esc(S.q.stuSearch)}" placeholder="ابحث بالاسم أو اسم المستخدم…"></div>
         <select data-filter="stuGrade"><option value="">كل الصفوف</option>${GRADE_KEYS.map((k) => `<option value="${k}" ${S.q.stuGrade === k ? "selected" : ""}>${gradeLabel(k)}</option>`).join("")}</select>
@@ -1236,76 +1033,18 @@ VIEWS.admin.students = {
   update() { $("#list").innerHTML = studentsHtml(); }
 };
 
-VIEWS.admin.tasks = {
-  needs: ["tasks", "proofs"],
-  render() {
-    const pm = {};
-    (S.data.proofs || []).forEach((p) => { (pm[p.taskId] = pm[p.taskId] || []).push(p); });
-    const tasks = S.data.tasks || [];
-    return `${pageHead("المهام", "أنشئ وعدّل وتابع المهام", `<button class="btn primary" data-act="task-new">${icon("plus")} مهمة جديدة</button>`)}
-      ${tasks.length ? `<div class="grid cards">${tasks.map((t) => {
-        const ps = pm[t.id] || [];
-        return `<article class="card task">
-          <div class="task-head"><h3>${esc(t.title)}</h3><span class="pts">+${t.points}</span></div>
-          ${t.description ? `<p class="desc">${esc(t.description)}</p>` : ""}
-          <div class="meta"><span>${icon("users")} ${esc(t.audienceLabel || "")}</span>${t.dueDate ? `<span>${icon("calendar")} ${fmtDay(t.dueDate)}</span>` : ""}${badge(t.status === "active" ? "open" : "closed")}</div>
-          <div class="meta"><span>${icon("upload")} ${ps.length} إثبات</span><span>${icon("clock")} ${ps.filter((p) => p.status === "pending").length} قيد المراجعة</span><span>${icon("check")} ${ps.filter((p) => p.status === "approved").length} مقبول</span></div>
-          <div class="task-foot"><div class="actions">
-            <button class="btn soft sm" data-act="task-edit" data-id="${t.id}">${icon("edit")} تعديل</button>
-            <button class="btn ghost sm" data-act="task-toggle" data-id="${t.id}">${t.status === "active" ? "إغلاق" : "إعادة فتح"}</button>
-            <button class="btn danger-soft sm" data-act="task-delete" data-id="${t.id}">${icon("trash")} حذف</button>
-          </div></div>
-        </article>`;
-      }).join("")}</div>` : emptyBox("list", "لسه ما فيش مهام", "اضغط «مهمة جديدة» عشان تبدأ.")}`;
-  }
-};
-
-function proofsHtml() {
-  const tab = S.q.proofTab, q = S.q.proofSearch.trim().toLowerCase();
-  let list = (S.data.proofs || []).filter((p) => tab === "all" || p.status === tab);
-  if (q) list = list.filter((p) => p.studentName.toLowerCase().includes(q) || p.taskTitle.toLowerCase().includes(q));
-  list.sort((a, b) => ms(b.submittedAt) - ms(a.submittedAt));
-  if (!list.length) return emptyBox("check-circle", tab === "pending" ? "مفيش إثباتات بانتظار المراجعة" : "مفيش إثباتات هنا");
-  return `<div class="grid">${list.slice(0, 40).map((p) => `
-    <article class="card proof-card">
-      <img class="proof-img" data-pimg="${esc(p.id)}" data-act="img-open" data-id="${esc(p.id)}" alt="">
-      <div style="display:grid;gap:6px;align-content:start">
-        <div class="row" style="border:0;padding:0;background:none"><div class="grow"><div class="title">${esc(p.studentName)}</div><div class="sub">${gradeLabel(p.gradeKey)} · ${fmtDate(p.submittedAt)}</div></div>${badge(p.status)}</div>
-        <div><b>${esc(p.taskTitle)}</b> <span class="pts">+${p.points}</span></div>
-        ${p.status === "rejected" && p.adminComment ? `<div class="reason">سبب الرفض: ${esc(p.adminComment)}</div>` : ""}
-        <div class="actions" style="margin-top:6px">
-          ${p.status !== "approved" ? `<button class="btn success sm" data-act="proof-approve" data-id="${esc(p.id)}">${icon("check")} Approve</button>` : ""}
-          ${p.status === "pending" ? `<button class="btn danger-soft sm" data-act="proof-reject" data-id="${esc(p.id)}">${icon("x")} Reject</button>` : ""}
-        </div>
-      </div>
-    </article>`).join("")}</div>${list.length > 40 ? `<p class="muted center-text">بيتعرض أحدث 40 إثبات. استخدم البحث للوصول لغيرهم.</p>` : ""}`;
-}
-
-VIEWS.admin.proofs = {
-  needs: ["proofs"],
-  render() {
-    const c = (s) => s === "all" ? (S.data.proofs || []).length : (S.data.proofs || []).filter((p) => p.status === s).length;
-    const tabs = [["pending", "بانتظار المراجعة"], ["approved", "مقبولة"], ["rejected", "مرفوضة"], ["all", "الكل"]];
-    return `${pageHead("مراجعة الإثباتات", "راجع صور إثبات الطلاب واقبلها أو ارفضها")}
-      <div class="chips">${tabs.map(([k, l]) => `<button class="chip ${S.q.proofTab === k ? "active" : ""}" data-act="chip" data-key="proofTab" data-val="${k}">${l}<span class="n">${c(k)}</span></button>`).join("")}</div>
-      <div class="toolbar"><div class="search">${icon("search")}<input data-filter="proofSearch" value="${esc(S.q.proofSearch)}" placeholder="ابحث باسم الطالب أو المهمة…"></div></div>
-      <div id="list">${proofsHtml()}</div>`;
-  },
-  update() { $("#list").innerHTML = proofsHtml(); }
-};
-
 VIEWS.admin.notes = {
   needs: ["notes"],
   render() {
     const list = S.data.notes || [];
     return `${pageHead("ملاحظات الأدمن", "الملاحظات بتظهر للطلاب الموجّهة ليهم", `<button class="btn primary" data-act="note-new">${icon("plus")} ملاحظة جديدة</button>`)}
-      ${list.length ? `<div class="list">${list.map((n) => `<article class="card note"><div class="row" style="border:0;padding:0;background:none"><div class="grow"><span class="muted small">${fmtDate(n.createdAt)}</span></div><span class="badge info">${icon("users")} ${esc(n.audienceLabel || "")}</span><button class="btn danger-soft sm" data-act="note-delete" data-id="${n.id}">${icon("trash")}</button></div><p>${esc(n.text)}</p></article>`).join("")}</div>` : emptyBox("file", "مفيش ملاحظات", "اكتب ملاحظة وهتظهر للطلاب المستهدفين.")}`;
+      ${list.length ? `<div class="list">${list.map((n) => noteCard(n, true)).join("")}</div>` : emptyBox("file", "مفيش ملاحظات", "اكتب ملاحظة وهتظهر للطلاب المستهدفين.")}`;
   }
 };
 
 VIEWS.admin.leaderboard = {
   needs: ["leaderboard"],
-  render() { return leaderboardHtml(false); }
+  render() { return leaderboardHtml(); }
 };
 
 function adminActivityHtml() {
@@ -1314,10 +1053,11 @@ function adminActivityHtml() {
   if (q) list = list.filter((a) => (a.userName || "").toLowerCase().includes(q) || (a.text || "").toLowerCase().includes(q));
   return activityRows(list, true);
 }
+
 VIEWS.admin.activity = {
   needs: ["activity"],
   render() {
-    return `${pageHead("سجل النشاط", "آخر 200 حدث في الموقع")}
+    return `${pageHead("سجل النشاط", "السجل الكامل لكل الأنشطة في الموقع")}
       <div class="toolbar"><div class="search">${icon("search")}<input data-filter="actSearch" value="${esc(S.q.actSearch)}" placeholder="ابحث في السجل…"></div></div>
       <div id="list">${adminActivityHtml()}</div>`;
   },
@@ -1335,9 +1075,11 @@ function mountView(force) {
   const loading = (def.needs || []).some((k) => !S.loaded[k]);
   const key = `${S.mode}:${S.view}:${loading ? "L" : "R"}`;
   const view = $("#view");
+  if (!view) return;
   if (force || S.mounted !== key) {
     const y = window.scrollY;
-    view.innerHTML = loading ? pageHead(NAV[S.mode].find((n) => n[0] === S.view)[1]) + loadingBox() : errorBanner(def) + def.render();
+    const navEntry = NAV[S.mode].find((n) => n[0] === S.view);
+    view.innerHTML = loading ? pageHead(navEntry ? navEntry[1] : "") + loadingBox() : errorBanner(def) + def.render();
     S.mounted = key;
     if (!force) window.scrollTo({ top: y });
   } else if (!loading) {
@@ -1346,12 +1088,11 @@ function mountView(force) {
     if (typing && def.update) def.update();
     else if (!typing) { const y = window.scrollY; view.innerHTML = errorBanner(def) + def.render(); window.scrollTo({ top: y }); }
   }
-  hydrateImages(view);
 }
 
 function errorBanner(def) {
   const bad = (def.needs || []).filter((k) => S.errors[k]);
-  return bad.length ? `<div class="banner">${icon("alert")} تعذّر تحميل بعض البيانات (${esc(bad.join("، "))}). غالباً قواعد الأمان في Firebase محتاجة تتلصق أو تتحدّث.</div>` : "";
+  return bad.length ? `<div class="banner">${icon("alert")} تعذّر تحميل بعض البيانات (${esc(bad.join("، "))}). راجع قواعد الأمان في Firestore.</div>` : "";
 }
 
 let rq = false;
@@ -1367,7 +1108,7 @@ function scheduleRender() {
 }
 
 /* ============================================================
-   معالجة الأحداث (Event delegation)
+   معالجة الأحداث
    ============================================================ */
 const ACT = {
   "auth-tab": (el, e) => { e.preventDefault(); setAuthTab(el.dataset.tab); },
@@ -1385,6 +1126,7 @@ const ACT = {
     if (location.hash === "#/home" || !location.hash) { e.preventDefault(); location.hash = "#/home"; route(); }
   },
   bell: () => toggleBell(),
+  "bell-go": () => { closePopovers(); closeMenu(); },
   "profile-menu": () => toggleProfile(),
   "switch-mode": () => setMode(S.mode === "admin" ? "student" : "admin"),
   "edit-profile": () => { closePopovers(); editProfileModal(); },
@@ -1404,55 +1146,25 @@ const ACT = {
   pick: (el) => { const t = document.getElementById(el.dataset.target); if (t) t.click(); },
   chip: (el) => { S.q[el.dataset.key] = el.dataset.val; mountView(true); },
 
-  "submit-proof": (el) => submitProofModal(el.dataset.id),
-  "view-proof": (el) => showImage(el.dataset.id),
-  "img-open": (el) => showImage(el.dataset.id),
-
   "approve-user": (el) => run(el, () => approveUser(el.dataset.id), "تمت الموافقة على الحساب"),
   "reject-user": async (el) => { if (await confirmBox({ title: "رفض الحساب؟", text: "الطالب مش هيقدر يدخل الموقع.", ok: "رفض", danger: true })) run(el, () => rejectUser(el.dataset.id), "تم رفض الحساب"); },
   "note-to": (el) => noteModal(el.dataset.id),
-
-  "task-new": () => taskModal(),
-  "task-edit": (el) => taskModal(el.dataset.id),
-  "task-toggle": (el) => {
-    const t = (S.data.tasks || []).find((x) => x.id === el.dataset.id); if (!t) return;
-    const next = t.status === "active" ? "closed" : "active";
-    run(el, async () => {
-      const b = writeBatch(db);
-      b.update(doc(db, "tasks", t.id), { status: next, updatedAt: serverTimestamp() });
-      logActivity(b, S.user.uid, S.me.fullName, "task_updated", `${next === "closed" ? "أغلق" : "أعاد فتح"} المهمة "${t.title}"`);
-      await b.commit();
-    }, next === "closed" ? "تم إغلاق المهمة" : "تم فتح المهمة");
-  },
-  "task-delete": async (el) => {
-    const t = (S.data.tasks || []).find((x) => x.id === el.dataset.id); if (!t) return;
-    if (!(await confirmBox({ title: "حذف المهمة؟", text: `هتتحذف "${t.title}" ومش هتظهر للطلاب. الإثباتات والنقاط اللي اتسجلت قبل كده هتفضل زي ما هي.`, ok: "حذف", danger: true }))) return;
-    run(el, async () => {
-      const b = writeBatch(db);
-      b.delete(doc(db, "tasks", t.id));
-      logActivity(b, S.user.uid, S.me.fullName, "task_deleted", `حذف المهمة "${t.title}"`);
-      await b.commit();
-    }, "تم حذف المهمة");
-  },
-
-  "proof-approve": (el) => run(el, () => approveProof(el.dataset.id), "تم قبول الإثبات وإضافة النقاط"),
-  "proof-reject": async (el) => { const r = await reasonBox(); if (r !== null) run(el, () => rejectProof(el.dataset.id, r), "تم رفض الإثبات"); },
-
   "note-new": () => noteModal(),
   "note-delete": async (el) => {
     if (!(await confirmBox({ title: "حذف الملاحظة؟", text: "الملاحظة هتختفي من عند الطلاب.", ok: "حذف", danger: true }))) return;
-    run(el, async () => { const b = writeBatch(db); b.delete(doc(db, "notes", el.dataset.id)); await b.commit(); }, "تم حذف الملاحظة");
+    run(el, async () => {
+      const b = writeBatch(db);
+      b.delete(doc(db, "notes", el.dataset.id));
+      logActivity(b, S.user.uid, S.me.fullName, "item_deleted", "حذف ملاحظة");
+      await b.commit();
+    }, "تم حذف الملاحظة");
+  },
+  "bonus-rule-new": () => bonusRuleModal(),
+  "bonus-rule-del": async (el) => {
+    if (!(await confirmBox({ title: "حذف القاعدة؟", text: "هتتحذف قاعدة النقاط التلقائية.", ok: "حذف", danger: true }))) return;
+    run(el, () => deleteBonusRule(el.dataset.id), "تم حذف القاعدة");
   }
 };
-
-async function showImage(id) {
-  const { el } = openModal(`<div class="loading"><div class="spinner"></div></div>`, { cls: "lightbox", noFocus: true });
-  try {
-    const d = await getProofImage(id);
-    const box = $(".modal", el);
-    box.innerHTML = d ? `<img src="${d}" alt="صورة الإثبات">` : `<p style="color:#fff;text-align:center;padding:30px">لا توجد صورة.</p>`;
-  } catch (e) { console.error(e); $(".modal", el).innerHTML = `<p style="color:#fff;text-align:center;padding:30px">تعذّر تحميل الصورة.</p>`; }
-}
 
 document.addEventListener("click", (e) => {
   const el = e.target.closest("[data-act]");
@@ -1462,7 +1174,12 @@ document.addEventListener("click", (e) => {
   }
   const nav = e.target.closest("a[data-nav], a.pop-item");
   if (nav) { closePopovers(); closeMenu(); return; }
-  if (!e.target.closest(".pop-wrap")) { if (!$("#pop-bell").hidden || !$("#pop-profile").hidden) { closePopovers(); renderChrome(); } }
+  if (!e.target.closest(".pop-wrap")) {
+    if (($("#pop-bell") && !$("#pop-bell").hidden) || ($("#pop-profile") && !$("#pop-profile").hidden)) {
+      closePopovers();
+      renderChrome();
+    }
+  }
 });
 
 document.addEventListener("input", (e) => {
@@ -1471,7 +1188,6 @@ document.addEventListener("input", (e) => {
   S.q[key] = e.target.value;
   const def = currentDef();
   if (def && def.update) def.update();
-  hydrateImages($("#view"));
 });
 document.addEventListener("change", (e) => {
   if (e.target.matches("select[data-filter]")) {
@@ -1491,7 +1207,7 @@ function syncThemeIcons() {
 function init() {
   registerFeatures({
     S, VIEWS, ACT, $, $$, esc, icon, ms, toast, openModal, confirmBox, run, avatar, badge, emptyBox, pageHead,
-    firstName, gradeLabel, fmtDate, db, scheduleRender, mountView, noteCard,
+    firstName, gradeLabel, gradeKeys: GRADE_KEYS, fmtDate, db, scheduleRender, mountView, noteCard, logActivity, notify,
     fb: { doc, collection, writeBatch, serverTimestamp, increment }
   });
   syncThemeIcons();
