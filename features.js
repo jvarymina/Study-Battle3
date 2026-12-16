@@ -83,6 +83,10 @@ export function registerFeatures(api) {
   const pointsToday = () => (dailyDoc() ? dailyDoc().total || 0 : 0);
   const hasAward = (kind, id) => D("pointsHistory").some((h) => h.id === `${kind}_${id}`);
   const canAward = (kind, id) => !hasAward(kind, id) && pointsToday() + cfg(kind) <= cfg("dailyCap");
+  function lbAward(b, uid, hid, amount) {
+    if (D("leaderboard").some((x) => x.id === uid)) b.update(doc(db, "leaderboard", uid), { points: increment(amount), lastAwardId: hid });
+    else if (S.isAdmin) b.set(doc(db, "leaderboard", uid), { uid, name: S.me.fullName, gradeKey: S.me.gradeKey || "g1", points: (S.me.points || 0) + amount, photo: S.me.photo || "", lastAwardId: hid });
+  }
   function addAward(b, kind, sourceId) {
     const amount = cfg(kind), hid = `${kind}_${sourceId}`, uid = myUid();
     b.set(doc(db, "pointsHistory", hid), { uid, amount, reason: kind === "task" ? "إكمال مهمة" : kind === "quiz" ? "اجتياز اختبار درس" : "جلسة مذاكرة", sourceType: kind, sourceId, createdAt: serverTimestamp() });
@@ -90,7 +94,7 @@ export function registerFeatures(api) {
     if (dailyDoc()) b.update(doc(db, "pointsDaily", dk), { total: increment(amount), lastAwardId: hid });
     else b.set(doc(db, "pointsDaily", dk), { uid, total: amount, lastAwardId: hid });
     b.update(doc(db, "users", uid), { points: increment(amount), lastAwardId: hid });
-    b.update(doc(db, "leaderboard", uid), { points: increment(amount), lastAwardId: hid });
+    lbAward(b, uid, hid, amount);
     return amount;
   }
 
@@ -925,7 +929,7 @@ export function registerFeatures(api) {
     const b = writeBatch(db);
     b.set(doc(db, "pointsHistory", hid), { uid, amount: c.reward, reason: `مكافأة تحدي: ${c.title}`.slice(0, 120), sourceType: "challenge", sourceId: c.id, createdAt: serverTimestamp() });
     b.update(doc(db, "users", uid), { points: increment(c.reward), lastAwardId: hid });
-    b.update(doc(db, "leaderboard", uid), { points: increment(c.reward), lastAwardId: hid });
+    lbAward(b, uid, hid, c.reward);
     return b.commit().then(() => { toast(`🏆 حققت تحدي "${c.title}"! +${c.reward} نقطة`, "ok"); return c.reward; })
       .catch((e) => { console.error(e); }).finally(() => setTimeout(() => claiming.delete(c.id), 4000));
   }
