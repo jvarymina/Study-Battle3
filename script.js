@@ -655,7 +655,9 @@ async function saveProfile({ name, photo }) {
   const b = writeBatch(db);
   if (Object.keys(upd).length) {
     b.update(doc(db, "users", uid), upd);
-    b.update(doc(db, "leaderboard", uid), lb);
+    const hasLb = (S.data.leaderboard || []).some((x) => x.id === uid);
+    if (hasLb) b.update(doc(db, "leaderboard", uid), lb);
+    else if (S.isAdmin) b.set(doc(db, "leaderboard", uid), { uid, name: upd.fullName || S.me.fullName, gradeKey: S.me.gradeKey || "g1", points: S.me.points || 0, photo: upd.photo !== undefined ? upd.photo : (S.me.photo || "") });
     await b.commit();
   }
 }
@@ -1137,7 +1139,7 @@ VIEWS.student.notes = {
 const ACT_ICONS = {
   signup: ["user-plus", ""], account_approved: ["check-circle", "ok"], account_rejected: ["x", "bad"], task_created: ["plus", ""],
   task_updated: ["edit", ""], task_deleted: ["trash", "bad"], proof_submitted: ["upload", "warn"], proof_approved: ["check-circle", "ok"],
-  proof_rejected: ["x", "bad"], points_added: ["star", "ok"], note_created: ["file", ""]
+  proof_rejected: ["x", "bad"], points_added: ["star", "ok"], note_created: ["file", ""], note_deleted: ["trash", "bad"]
 };
 function activityRows(list, withName) {
   return list.length ? `<div class="list">${list.map((a) => {
@@ -1146,9 +1148,11 @@ function activityRows(list, withName) {
   }).join("")}</div>` : emptyBox("activity", "مفيش نشاط لسه");
 }
 
+// أفعال الأدمن (بتتسجل باسمه) ما تظهرش في "سجل نشاطي" حتى لو دخل بوضع الطالب
+const ADMIN_ONLY_TYPES = new Set(["note_created", "note_deleted", "task_created", "task_updated", "task_deleted"]);
 VIEWS.student.activity = {
   needs: ["activity"],
-  render() { return `${pageHead("سجل نشاطي", "كل اللي حصل في حسابك")}${activityRows([...(S.data.activity || [])].sort((a, b) => ms(b.createdAt) - ms(a.createdAt)), false)}`; }
+  render() { return `${pageHead("سجل نشاطي", "كل اللي حصل في حسابك")}${activityRows([...(S.data.activity || [])].filter((a) => !ADMIN_ONLY_TYPES.has(a.type)).sort((a, b) => ms(b.createdAt) - ms(a.createdAt)), false)}`; }
 };
 
 /* ============================================================
@@ -1447,7 +1451,8 @@ const ACT = {
   "note-new": () => noteModal(),
   "note-delete": async (el) => {
     if (!(await confirmBox({ title: "حذف الملاحظة؟", text: "الملاحظة هتختفي من عند الطلاب.", ok: "حذف", danger: true }))) return;
-    run(el, async () => { const b = writeBatch(db); b.delete(doc(db, "notes", el.dataset.id)); await b.commit(); }, "تم حذف الملاحظة");
+    const nt = (S.data.notes || []).find((x) => x.id === el.dataset.id);
+    run(el, async () => { const b = writeBatch(db); b.delete(doc(db, "notes", el.dataset.id)); logActivity(b, S.user.uid, S.me.fullName, "note_deleted", `حذف ملاحظة${nt ? ` موجّهة لـ ${nt.audienceLabel || ""}` : ""}`); await b.commit(); }, "تم حذف الملاحظة");
   }
 };
 
