@@ -13,6 +13,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
   <script>
+    /* تطبيق الوضع المحفوظ قبل رسم الصفحة عشان ما يحصلش وميض */
     (function () {
       try {
         var t = localStorage.getItem('sb_theme');
@@ -27,6 +28,7 @@
 </head>
 <body data-screen="splash">
 
+<!-- أيقونات -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></symbol>
   <symbol id="i-check-circle" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></symbol>
@@ -62,19 +64,22 @@
   <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></symbol>
 </svg>
 
+<!-- شاشة: الإعداد ناقص -->
 <section id="screen-setup" class="screen center">
   <div class="card gate-card">
     <div class="gate-ic warn"><svg class="ic"><use href="#i-alert"/></svg></div>
     <h2>لسه محتاجين نوصّل الموقع بـ Firebase</h2>
-    <p class="muted">ملف <b dir="ltr">firebase-config.js</b> لسه فيه القيم الافتراضية.</p>
+    <p class="muted">ملف <b dir="ltr">firebase-config.js</b> لسه فيه القيم الافتراضية. افتحه، والصق مكانها إعدادات مشروعك من Firebase، واحفظ الملف، وبعدين حدّث الصفحة.</p>
   </div>
 </section>
 
+<!-- شاشة: تحميل -->
 <section id="screen-splash" class="screen center">
   <div class="splash-logo"><svg class="ic"><use href="#i-zap"/></svg></div>
   <div class="spinner"></div>
 </section>
 
+<!-- شاشة: الدخول / إنشاء حساب -->
 <section id="screen-auth" class="screen auth">
   <button class="icon-btn auth-theme" data-act="theme" aria-label="تبديل الوضع الفاتح/الداكن"><svg class="ic theme-ic"><use href="#i-moon"/></svg></button>
   <div class="auth-hero">
@@ -82,7 +87,7 @@
     <p class="slogan" dir="ltr">Study together. Earn points. Win!</p>
     <ul class="hero-points">
       <li><svg class="ic"><use href="#i-check-circle"/></svg> نفّذ المهام الدراسية المطلوبة منك</li>
-      <li><svg class="ic"><use href="#i-camera"/></svg> ذاكر وحل الكويزات والأداءات</li>
+      <li><svg class="ic"><use href="#i-camera"/></svg> ارفع صورة تثبت إنجازك</li>
       <li><svg class="ic"><use href="#i-award"/></svg> اكسب نقاط وتصدّر لوحة المتصدرين</li>
     </ul>
   </div>
@@ -125,6 +130,7 @@
   </div>
 </section>
 
+<!-- شاشة: الحساب بانتظار الموافقة / مرفوض -->
 <section id="screen-gate" class="screen center">
   <div class="card gate-card">
     <div class="gate-ic" id="gate-ic"><svg class="ic"><use href="#i-clock"/></svg></div>
@@ -134,6 +140,7 @@
   </div>
 </section>
 
+<!-- التطبيق -->
 <div id="app" class="app" hidden>
   <header class="topbar">
     <button class="icon-btn only-mobile" id="btn-menu" data-act="menu" aria-label="القائمة"><svg class="ic"><use href="#i-menu"/></svg></button>
