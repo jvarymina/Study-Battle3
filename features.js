@@ -76,7 +76,7 @@ export function registerFeatures(api) {
   }
 
   /* ---------- النقاط الآلية ---------- */
-  const DEFAULTS = { task: 5, session: 5, dailyCap: 50 };
+  const DEFAULTS = { task: 5, session: 5, quiz: 10, dailyCap: 50 };
   const cfg = (k) => (S.settings && typeof S.settings[k] === "number" ? S.settings[k] : DEFAULTS[k]);
   const utcKey = () => { const d = new Date(); return `${d.getUTCFullYear()}-${d.getUTCMonth() + 1}-${d.getUTCDate()}`; };
   const dailyDoc = () => D("pointsDaily").find((x) => x.id === `${myUid()}_${utcKey()}`);
@@ -85,7 +85,7 @@ export function registerFeatures(api) {
   const canAward = (kind, id) => !hasAward(kind, id) && pointsToday() + cfg(kind) <= cfg("dailyCap");
   function addAward(b, kind, sourceId) {
     const amount = cfg(kind), hid = `${kind}_${sourceId}`, uid = myUid();
-    b.set(doc(db, "pointsHistory", hid), { uid, amount, reason: kind === "task" ? "إكمال مهمة" : "جلسة مذاكرة", sourceType: kind, sourceId, createdAt: serverTimestamp() });
+    b.set(doc(db, "pointsHistory", hid), { uid, amount, reason: kind === "task" ? "إكمال مهمة" : kind === "quiz" ? "اجتياز اختبار درس" : "جلسة مذاكرة", sourceType: kind, sourceId, createdAt: serverTimestamp() });
     const dk = `${uid}_${utcKey()}`;
     if (dailyDoc()) b.update(doc(db, "pointsDaily", dk), { total: increment(amount), lastAwardId: hid });
     else b.set(doc(db, "pointsDaily", dk), { uid, total: amount, lastAwardId: hid });
@@ -671,6 +671,315 @@ export function registerFeatures(api) {
     if (!free && new Date().getHours() >= 16) out.push({ ic: "clock", text: "لسه ما ذاكرتش النهارده. ابدأ جلسة تركيز", t: now - 2, go: "focus", unread: false });
     return out;
   };
+
+  /* ============================================================
+     المناهج: موادي ← دروس ← اختبار 10 أسئلة (للطالب) + مدير المناهج (للأدمن)
+     ============================================================ */
+  const GL = api.gradeLabel || ((k) => k);
+  const GRADES = Array.from({ length: 12 }, (_, i) => `g${i + 1}`);
+  const gnum = (k) => parseInt(String(k).slice(1), 10) || 1;
+  function defaultSubjects(g) {
+    const n = gnum(g);
+    if (n <= 3) return ["اللغة العربية", "الرياضيات", "اللغة الإنجليزية", "التربية الدينية"];
+    if (n <= 6) return ["اللغة العربية", "الرياضيات", "اللغة الإنجليزية", "العلوم", "الدراسات الاجتماعية", "التربية الدينية", "الحاسب الآلي"];
+    if (n <= 9) return ["اللغة العربية", "الرياضيات", "اللغة الإنجليزية", "العلوم", "الدراسات الاجتماعية", "التربية الدينية", "الحاسب الآلي"];
+    return ["اللغة العربية", "اللغة الإنجليزية", "الرياضيات", "الفيزياء", "الكيمياء", "الأحياء", "التاريخ", "الجغرافيا"];
+  }
+  const CUR = () => D("curriculum");
+  const lessonsOf = (g, s) => CUR().filter((x) => x.kind === "lesson" && x.grade === g && x.subject === s)
+    .sort((a, b) => (a.unit || "").localeCompare(b.unit || "", "ar") || (a.order || 0) - (b.order || 0));
+  const linksOf = (g, s) => CUR().filter((x) => x.kind !== "lesson" && x.grade === g && x.subject === s);
+  const subjectsOf = (g) => { const set = new Set(defaultSubjects(g)); CUR().filter((x) => x.grade === g).forEach((x) => x.subject && set.add(x.subject)); return [...set]; };
+  const qrOf = (lessonId) => D("quizResults").find((x) => x.id === `${myUid()}_${lessonId}`);
+  const PASS = 7;
+  const safeUrl = (u) => (/^https?:\/\//i.test(u || "") ? u : "");
+  const linkBtn = (u, label, ic = "file") => (safeUrl(u) ? `<a class="btn soft sm" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${icon(ic)} ${esc(label)}</a>` : "");
+
+  /* --- تحويل نص الأسئلة <-> مصفوفة --- */
+  const LET = { "أ": 0, "ا": 0, a: 0, A: 0, "ب": 1, b: 1, B: 1, "ج": 2, c: 2, C: 2, "د": 3, d: 3, D: 3, 1: 0, 2: 1, 3: 2, 4: 3 };
+  const LETTERS = ["أ", "ب", "ج", "د"];
+  function parseQuestions(text) {
+    const qs = []; let cur = null; const errs = [];
+    const close = () => {
+      if (!cur) return;
+      if (cur.o.length < 2) errs.push(`السؤال "${cur.q.slice(0, 25)}" محتاج اختيارين على الأقل`);
+      else if (cur.a === undefined || cur.a >= cur.o.length) errs.push(`السؤال "${cur.q.slice(0, 25)}" ناقصه الإجابة الصحيحة`);
+      else qs.push(cur);
+      cur = null;
+    };
+    String(text || "").split(/\r?\n/).forEach((ln) => {
+      let m;
+      if ((m = ln.match(/^\s*(?:س|Q)\s*\d*\s*[:：.)\-]\s*(.+)$/))) { close(); cur = { q: m[1].trim(), o: [] }; }
+      else if (cur && (m = ln.match(/^\s*(?:الإجابة|الاجابة|الجواب|Answer)\s*[:：]\s*(\S)/i))) { const i = LET[m[1]]; if (i !== undefined) cur.a = i; }
+      else if (cur && (m = ln.match(/^\s*([أابجدabcdABCD1-4])\s*[).\-:：]\s*(.+)$/))) { cur.o.push(m[2].trim()); }
+      else if (cur && ln.trim() && !cur.o.length) cur.q += " " + ln.trim();
+    });
+    close();
+    return { qs, errs };
+  }
+  const questionsToText = (qs) => (qs || []).map((q, i) => `س${i + 1}: ${q.q}\n${q.o.map((o, j) => `${LETTERS[j]}) ${o}`).join("\n")}\nالإجابة: ${LETTERS[q.a]}`).join("\n\n");
+
+  /* --- الطالب: موادي --- */
+  const CU = { subject: "", lesson: "", quiz: false, result: null };
+  VIEWS.student.subjects = {
+    needs: ["curriculum", "quizResults"],
+    render() {
+      const g = S.me.gradeKey;
+      if (CU.lesson) {
+        const L = CUR().find((x) => x.id === CU.lesson);
+        if (!L) { CU.lesson = ""; } else return lessonPage(L);
+      }
+      if (CU.subject) return subjectPage(g, CU.subject);
+      const cards = subjectsOf(g).map((s) => {
+        const ls = lessonsOf(g, s), done = ls.filter((l) => (qrOf(l.id) || {}).score >= PASS).length;
+        const pct = ls.length ? Math.round((done / ls.length) * 100) : 0;
+        return `<button class="card subj-card" data-act="cu-subject" data-s="${esc(s)}" style="text-align:start;cursor:pointer;width:100%">
+          <h3 style="margin:0 0 6px">${esc(s)}</h3>
+          <p class="muted small" style="margin:0 0 10px">${ls.length ? `${ls.length} درس · أنجزت ${done}` : "لسه مفيش دروس مضافة"}</p>
+          <div class="bar"><span style="display:block;height:8px;border-radius:8px;background:var(--primary);width:${pct}%"></span></div>
+          <p class="muted small" style="margin:6px 0 0">${pct}% تقدّم</p></button>`;
+      }).join("");
+      return `${pageHead("موادي ودروسي", `${GL(g)} — اختار مادة عشان تشوف دروسها وتحل اختباراتها`)}<div class="grid-cards" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px">${cards}</div>`;
+    }
+  };
+  function subjectPage(g, s) {
+    const ls = lessonsOf(g, s), links = linksOf(g, s);
+    const back = `<button class="btn ghost sm" data-act="cu-back">← رجوع للمواد</button>`;
+    let body = "";
+    if (links.length) body += `<div class="card"><h3 style="margin-top:0">الكتب والتقييمات</h3><div class="actions">${links.map((l) => linkBtn(l.url, l.title || (l.kind === "book" ? "الكتاب" : "تقييم"), l.kind === "book" ? "file" : "list")).join("")}</div></div>`;
+    if (!ls.length) return `${pageHead(s, GL(g), back)}${body}${emptyBox("file", "لسه مفيش دروس", "الأدمن هيضيف دروس المادة دي قريب.")}`;
+    let unit = null;
+    ls.forEach((l) => {
+      if (l.unit !== unit) { if (unit !== null) body += "</div>"; unit = l.unit; body += `<div class="card"><h3 style="margin-top:0">${esc(unit || "الدروس")}</h3>`; }
+      const r = qrOf(l.id), ok = r && r.score >= PASS;
+      body += `<div class="actions" style="justify-content:space-between;padding:8px 0;border-top:1px solid var(--border)">
+        <span>${ok ? "✅ " : ""}${esc(l.title)}${r ? ` <span class="muted small">(${r.score}/${r.total})</span>` : ""}</span>
+        <button class="btn soft sm" data-act="cu-lesson" data-id="${l.id}">فتح الدرس</button></div>`;
+    });
+    body += "</div>";
+    return `${pageHead(s, `${GL(g)} · ${ls.length} درس`, back)}${body}`;
+  }
+  function lessonPage(L) {
+    const back = `<button class="btn ghost sm" data-act="cu-lesson-back">← رجوع للدروس</button>`;
+    if (CU.quiz) return quizPage(L, back);
+    const r = qrOf(L.id), n = (L.questions || []).length;
+    return `${pageHead(L.title, `${L.subject}${L.unit ? " · " + L.unit : ""}`, back)}
+      <div class="card">
+        ${L.summary ? `<p style="white-space:pre-wrap;line-height:1.9">${esc(L.summary)}</p>` : `<p class="muted">مفيش ملخّص للدرس ده.</p>`}
+        <div class="actions">${linkBtn(L.bookUrl, "افتح الكتاب", "file")}${linkBtn(L.videoUrl, "شرح فيديو", "image")}</div>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">اختبار الدرس</h3>
+        ${n ? `<p class="muted">${n} سؤال. لو جبت ${PASS} صح أو أكتر هتكسب +${cfg("quiz")} نقطة (أول مرة بس).${r ? ` <b>أعلى نتيجة ليك: ${r.score}/${r.total}</b>` : ""}</p>
+        <button class="btn primary" data-act="cu-quiz">${r ? "حاول تاني" : "ابدأ الاختبار"}</button>` : `<p class="muted">لسه مفيش أسئلة للدرس ده.</p>`}
+      </div>`;
+  }
+  function quizPage(L, back) {
+    const qs = L.questions || [];
+    if (CU.result) {
+      const { score, total, answers, got } = CU.result;
+      return `${pageHead("نتيجة الاختبار", L.title, back)}
+        <div class="card" style="text-align:center"><div class="focus-time">${score}/${total}</div>
+        <p>${score >= PASS ? "ممتاز! 🎉" : "حاول تاني وهتتحسن 💪"}${got ? ` · +${got} نقطة` : ""}</p>
+        <div class="actions" style="justify-content:center"><button class="btn primary" data-act="cu-quiz">إعادة الاختبار</button></div></div>
+        ${qs.map((q, i) => `<div class="card"><b>${i + 1}. ${esc(q.q)}</b>${q.o.map((o, j) => `<div style="padding:4px 0;${j === q.a ? "color:var(--success,#16a34a);font-weight:700" : answers[i] === j ? "color:var(--danger,#dc2626)" : ""}">${j === q.a ? "✔ " : answers[i] === j ? "✘ " : "• "}${esc(o)}</div>`).join("")}</div>`).join("")}`;
+    }
+    return `${pageHead("اختبار: " + L.title, `${qs.length} سؤال`, back)}
+      ${qs.map((q, i) => `<div class="card"><b>${i + 1}. ${esc(q.q)}</b>${q.o.map((o, j) => `<label style="display:flex;gap:8px;padding:6px 0;cursor:pointer"><input type="radio" name="q${i}" value="${j}"> ${esc(o)}</label>`).join("")}</div>`).join("")}
+      <div class="actions"><button class="btn primary" data-act="cu-submit">تسليم الاختبار</button></div>`;
+  }
+  ACT["cu-subject"] = (el) => { CU.subject = el.dataset.s; mountView(true); };
+  ACT["cu-back"] = () => { CU.subject = ""; mountView(true); };
+  ACT["cu-lesson"] = (el) => { CU.lesson = el.dataset.id; CU.quiz = false; CU.result = null; mountView(true); };
+  ACT["cu-lesson-back"] = () => { CU.lesson = ""; CU.quiz = false; CU.result = null; mountView(true); };
+  ACT["cu-quiz"] = () => { CU.quiz = true; CU.result = null; mountView(true); };
+  ACT["cu-submit"] = (el) => {
+    const L = CUR().find((x) => x.id === CU.lesson); if (!L) return;
+    const qs = L.questions || [], answers = qs.map((_, i) => { const c = document.querySelector(`input[name=q${i}]:checked`); return c ? Number(c.value) : -1; });
+    if (answers.some((a) => a < 0) && !confirm("فيه أسئلة ما جاوبتهاش. تسلّم برضو؟")) return;
+    const score = answers.filter((a, i) => a === qs[i].a).length, total = qs.length, prev = qrOf(L.id);
+    run(el, async () => {
+      const b = writeBatch(db), uid = myUid(), ref = doc(db, "quizResults", `${uid}_${L.id}`);
+      if (!prev) b.set(ref, { uid, lessonId: L.id, score, total, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+      else if (score > prev.score) b.update(ref, { score, total, updatedAt: serverTimestamp() });
+      let got = 0;
+      if (score >= PASS && (prev ? Math.max(prev.score, score) : score) >= PASS && canAward("quiz", L.id)) got = addAward(b, "quiz", L.id);
+      await b.commit();
+      CU.result = { score, total, answers, got }; mountView(true);
+    });
+  };
+
+  /* --- الأدمن: مدير المناهج --- */
+  const CA = { grade: "g1" };
+  VIEWS.admin.curriculum = {
+    needs: ["curriculum"],
+    render() {
+      const g = CA.grade;
+      const head = pageHead("المناهج والكتب", "أضف الدروس وأسئلتها وروابط الكتب لكل صف",
+        `<div class="actions"><button class="btn primary" data-act="cu-new">${icon("plus")} درس جديد</button><button class="btn soft" data-act="cu-link-new">${icon("plus")} رابط كتاب/تقييم</button><button class="btn ghost" data-act="cu-import">استيراد JSON</button></div>`);
+      const sel = `<div class="chips">${GRADES.map((k) => `<button class="chip ${k === g ? "active" : ""}" data-act="cu-grade" data-g="${k}">${GL(k)}</button>`).join("")}</div>`;
+      const subs = subjectsOf(g).map((s) => {
+        const ls = lessonsOf(g, s), lk = linksOf(g, s);
+        return `<div class="card"><h3 style="margin-top:0">${esc(s)} <span class="muted small">(${ls.length} درس)</span></h3>
+          ${lk.map((l) => `<div class="actions" style="justify-content:space-between"><span>🔗 ${esc(l.title || l.kind)} <span class="muted small">(${l.kind === "book" ? "كتاب" : "تقييم"})</span></span><span><button class="btn ghost sm" data-act="cu-link-edit" data-id="${l.id}">${icon("edit")}</button><button class="btn danger-soft sm" data-act="cu-del" data-id="${l.id}">${icon("trash")}</button></span></div>`).join("")}
+          ${ls.map((l) => `<div class="actions" style="justify-content:space-between;border-top:1px solid var(--border);padding:6px 0"><span>${esc(l.unit || "—")} ‹ ${esc(l.title)} <span class="muted small">· ${(l.questions || []).length} سؤال</span></span><span><button class="btn ghost sm" data-act="cu-edit" data-id="${l.id}">${icon("edit")}</button><button class="btn danger-soft sm" data-act="cu-del" data-id="${l.id}">${icon("trash")}</button></span></div>`).join("") || `<p class="muted small">لسه مفيش دروس.</p>`}
+        </div>`;
+      }).join("");
+      return `${head}${sel}${subs}`;
+    }
+  };
+  async function adminSave(id, data) {
+    const b = writeBatch(db);
+    if (id) b.update(doc(db, "curriculum", id), { ...data, updatedAt: serverTimestamp() });
+    else b.set(doc(collection(db, "curriculum")), { ...data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+    await b.commit();
+  }
+  const gradeOpts = () => GRADES.map((k) => [k, GL(k)]);
+  function lessonDoc(x) {
+    formModal({
+      title: x ? "تعديل الدرس" : "درس جديد",
+      fields: [
+        [{ id: "grade", label: "الصف", type: "select", options: gradeOpts(), value: x ? x.grade : CA.grade }, { id: "subject", label: "المادة", required: true, max: 60, list: true, value: x ? x.subject : "" }],
+        [{ id: "unit", label: "الوحدة", max: 100, value: x ? x.unit : "" }, { id: "order", label: "الترتيب", type: "number", min: 0, value: x ? x.order : 1 }],
+        { id: "title", label: "اسم الدرس", required: true, max: 120, value: x ? x.title : "" },
+        { id: "summary", label: "ملخّص الدرس (اختياري)", type: "textarea", max: 3000, value: x ? x.summary : "" },
+        [{ id: "bookUrl", label: "رابط الكتاب", max: 500, value: x ? x.bookUrl : "", placeholder: "https://..." }, { id: "videoUrl", label: "رابط شرح", max: 500, value: x ? x.videoUrl : "", placeholder: "https://..." }],
+        { id: "qs", label: "الأسئلة (س1: ... أ) ... ب) ... الإجابة: ب)", type: "textarea", max: 30000, value: x ? questionsToText(x.questions) : "", placeholder: "س1: عاصمة مصر؟\nأ) القاهرة\nب) الإسكندرية\nج) أسوان\nد) الجيزة\nالإجابة: أ" }
+      ],
+      validate: (v) => {
+        if (v.bookUrl && !safeUrl(v.bookUrl)) return "رابط الكتاب لازم يبدأ بـ https://";
+        if (v.videoUrl && !safeUrl(v.videoUrl)) return "رابط الشرح لازم يبدأ بـ https://";
+        const { errs } = parseQuestions(v.qs); return errs[0] || "";
+      },
+      onSave: async (v) => {
+        const { qs } = parseQuestions(v.qs);
+        await adminSave(x && x.id, { kind: "lesson", grade: v.grade, subject: v.subject, unit: v.unit, order: v.order || 0, title: v.title, summary: v.summary, bookUrl: v.bookUrl, videoUrl: v.videoUrl, questions: qs });
+        CA.grade = v.grade;
+      }
+    });
+  }
+  function linkDoc(x) {
+    formModal({
+      title: x ? "تعديل الرابط" : "رابط كتاب / تقييم",
+      fields: [
+        [{ id: "grade", label: "الصف", type: "select", options: gradeOpts(), value: x ? x.grade : CA.grade }, { id: "kind", label: "النوع", type: "select", options: [["book", "كتاب"], ["assessment", "تقييم"]], value: x ? x.kind : "book" }],
+        { id: "subject", label: "المادة", required: true, max: 60, list: true, value: x ? x.subject : "" },
+        { id: "title", label: "العنوان", required: true, max: 120, value: x ? x.title : "" },
+        { id: "url", label: "الرابط", required: true, max: 500, value: x ? x.url : "", placeholder: "https://..." }
+      ],
+      validate: (v) => (safeUrl(v.url) ? "" : "الرابط لازم يبدأ بـ https://"),
+      onSave: async (v) => { await adminSave(x && x.id, { kind: v.kind, grade: v.grade, subject: v.subject, title: v.title, url: v.url }); CA.grade = v.grade; }
+    });
+  }
+  ACT["cu-grade"] = (el) => { CA.grade = el.dataset.g; mountView(true); };
+  ACT["cu-new"] = () => lessonDoc(null);
+  ACT["cu-edit"] = (el) => lessonDoc(CUR().find((x) => x.id === el.dataset.id));
+  ACT["cu-link-new"] = () => linkDoc(null);
+  ACT["cu-link-edit"] = (el) => linkDoc(CUR().find((x) => x.id === el.dataset.id));
+  ACT["cu-del"] = (el) => confirmDelete("curriculum", el.dataset.id, "هيتحذف من المناهج.");
+  ACT["cu-import"] = () => {
+    formModal({
+      title: "استيراد مناهج (JSON)",
+      saveLabel: "استيراد",
+      fields: [{ id: "json", label: "الصق الـ JSON هنا", type: "textarea", max: 400000, required: true }],
+      validate: (v) => { try { const a = JSON.parse(v.json); if (!Array.isArray(a) || !a.length) return "لازم قائمة [ ... ]"; if (a.some((x) => !x.grade || !x.subject || !x.title)) return "كل عنصر محتاج grade و subject و title"; } catch (e) { return "الـ JSON غير صحيح"; } return ""; },
+      onSave: async (v) => {
+        const arr = JSON.parse(v.json);
+        for (let i = 0; i < arr.length; i += 200) {
+          const b = writeBatch(db);
+          arr.slice(i, i + 200).forEach((x) => {
+            const qs = Array.isArray(x.questions) ? x.questions.filter((q) => q && q.q && Array.isArray(q.o) && q.o.length >= 2 && Number.isInteger(q.a) && q.a >= 0 && q.a < q.o.length).map((q) => ({ q: String(q.q), o: q.o.map(String), a: q.a })) : [];
+            b.set(doc(collection(db, "curriculum")), { kind: "lesson", grade: String(x.grade), subject: String(x.subject), unit: String(x.unit || ""), order: Number(x.order) || 0, title: String(x.title), summary: String(x.summary || ""), bookUrl: safeUrl(x.bookUrl), videoUrl: safeUrl(x.videoUrl), questions: qs, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+          });
+          await b.commit();
+        }
+      }
+    });
+  };
+
+  /* ============================================================
+     التحديات والمكافآت: الأدمن يعمل تحدي (مثلاً 7 أيام متتالية = 50 نقطة)
+     والسيستم يدّي النقاط للطالب تلقائي أول ما يحقق الهدف
+     ============================================================ */
+  const CH = () => D("challenges");
+  const KINDS = { streak: ["أيام مذاكرة متتالية", "يوم"], tasks: ["مهام مكتملة", "مهمة"], focus: ["دقائق تركيز", "دقيقة"] };
+  const chStartMs = (c) => ms(c.createdAt) || 0;
+  function chProgress(c) {
+    const a = activityData(), since = key(new Date(chStartMs(c)));
+    if (c.kind === "streak") {
+      let d = new Date(), n = 0; if (!a.active.has(key(d))) d = addDays(d, -1);
+      while (a.active.has(key(d)) && key(d) >= since) { n++; d = addDays(d, -1); }
+      return n;
+    }
+    if (c.kind === "tasks") return D("studyTasks").filter((t) => t.done && t.doneAt && t.doneAt >= chStartMs(c)).length;
+    let sec = 0; Object.entries(a.secByDay).forEach(([k, v]) => { if (k >= since) sec += v; });
+    return Math.floor(sec / 60);
+  }
+  const chMine = (c) => c.active && (c.grade === "all" || c.grade === S.me.gradeKey);
+  const chClaimed = (c) => hasAward("challenge", c.id);
+  const claiming = new Set();
+  function claimChallenge(c) {
+    if (claiming.has(c.id) || chClaimed(c)) return Promise.resolve(0);
+    claiming.add(c.id);
+    const uid = myUid(), hid = `challenge_${c.id}`;
+    const b = writeBatch(db);
+    b.set(doc(db, "pointsHistory", hid), { uid, amount: c.reward, reason: `مكافأة تحدي: ${c.title}`.slice(0, 120), sourceType: "challenge", sourceId: c.id, createdAt: serverTimestamp() });
+    b.update(doc(db, "users", uid), { points: increment(c.reward), lastAwardId: hid });
+    b.update(doc(db, "leaderboard", uid), { points: increment(c.reward), lastAwardId: hid });
+    return b.commit().then(() => { toast(`🏆 حققت تحدي "${c.title}"! +${c.reward} نقطة`, "ok"); return c.reward; })
+      .catch((e) => { console.error(e); }).finally(() => setTimeout(() => claiming.delete(c.id), 4000));
+  }
+  function autoClaim() {
+    if (!S.user || S.mode !== "student" || !S.loaded || !S.loaded.pointsHistory || !S.loaded.challenges) return;
+    CH().filter(chMine).forEach((c) => { if (!chClaimed(c) && chProgress(c) >= c.target) claimChallenge(c); });
+  }
+  const prevBell = S.extraBell;
+  S.extraBell = () => { try { autoClaim(); } catch (e) { console.error(e); } return prevBell ? prevBell() : []; };
+
+  VIEWS.student.challenges = {
+    needs: ["challenges", "studyTasks", "studySessions", "pointsHistory"],
+    render() {
+      const list = CH().filter((c) => chMine(c) || (c.grade === "all" || c.grade === S.me.gradeKey) && chClaimed(c));
+      if (!list.length) return `${pageHead("التحديات والمكافآت", "حقّق أهداف واكسب نقاط زيادة")}${emptyBox("award", "مفيش تحديات دلوقتي", "لما الأدمن يضيف تحدي هيظهر هنا.")}`;
+      return `${pageHead("التحديات والمكافآت", "النقاط بتتضاف تلقائي أول ما تحقق الهدف")}<div class="grid cards">${list.map((c) => {
+        const v = Math.min(chProgress(c), c.target), done = chClaimed(c), u = KINDS[c.kind] ? KINDS[c.kind][1] : "";
+        return `<div class="card ach ${done ? "on" : ""}"><span class="ic-wrap ${done ? "ok" : ""}">${icon("award")}</span><div class="grow"><b>${esc(c.title)}</b>
+          <div class="muted small">${c.target} ${u} · مكافأة ${c.reward} نقطة</div><div class="bar"><i style="width:${Math.round((v / c.target) * 100)}%"></i></div>
+          <div class="muted small">${done ? "تم استلام المكافأة ✓" : `${v} / ${c.target}`}</div></div></div>`;
+      }).join("")}</div>`;
+    }
+  };
+
+  VIEWS.admin.challenges = {
+    needs: ["challenges"],
+    render() {
+      const rows = CH().sort((a, b) => ms(b.createdAt) - ms(a.createdAt)).map((c) => `<div class="card"><div class="actions" style="justify-content:space-between">
+        <span><b>${esc(c.title)}</b> <span class="muted small">— ${c.target} ${KINDS[c.kind] ? KINDS[c.kind][1] : ""} (${KINDS[c.kind] ? KINDS[c.kind][0] : ""}) · ${c.reward} نقطة · ${c.grade === "all" ? "كل الطلاب" : GL(c.grade)} · ${c.active ? "شغّال" : "متوقّف"}</span></span>
+        <span><button class="btn ghost sm" data-act="ch-toggle" data-id="${c.id}">${c.active ? "إيقاف" : "تشغيل"}</button><button class="btn danger-soft sm" data-act="ch-del" data-id="${c.id}">${icon("trash")}</button></span></div></div>`).join("");
+      return `${pageHead("التحديات والمكافآت", "اعمل تحدي والسيستم يدّي النقاط تلقائي", `<button class="btn primary" data-act="ch-new">${icon("plus")} تحدي جديد</button>`)}${rows || emptyBox("award", "مفيش تحديات", "اضغط تحدي جديد.")}`;
+    }
+  };
+  ACT["ch-new"] = () => formModal({
+    title: "تحدي جديد",
+    fields: [
+      { id: "title", label: "اسم التحدي", required: true, max: 80, placeholder: "مثلاً: 7 أيام مذاكرة" },
+      [{ id: "kind", label: "النوع", type: "select", options: Object.entries(KINDS).map(([k, v]) => [k, v[0]]) }, { id: "target", label: "الهدف (رقم)", type: "number", min: 1, required: true, value: 7 }],
+      [{ id: "reward", label: "المكافأة (نقاط)", type: "number", min: 1, required: true, value: 50 }, { id: "grade", label: "لمين", type: "select", options: [["all", "كل الطلاب"], ...GRADES.map((k) => [k, GL(k)])] }],
+      { id: "announce", label: "ابعت إعلان للطلاب؟", type: "select", options: [["1", "أيوه، ابعت ملاحظة"], ["0", "لا"]] }
+    ],
+    validate: (v) => (v.target < 1 || v.target > 1000 ? "الهدف بين 1 و1000" : v.reward < 1 || v.reward > 1000 ? "المكافأة بين 1 و1000" : ""),
+    onSave: async (v) => {
+      const b = writeBatch(db), ref = doc(collection(db, "challenges"));
+      b.set(ref, { title: v.title, kind: v.kind, target: Math.round(v.target), reward: Math.round(v.reward), grade: v.grade, active: true, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+      if (v.announce === "1") {
+        const label = v.grade === "all" ? "كل الطلاب" : GL(v.grade);
+        b.set(doc(collection(db, "notes")), { text: `🏆 تحدي جديد: ${v.title} — حقّق ${v.target} ${KINDS[v.kind][1]} (${KINDS[v.kind][0]}) وهتاخد ${Math.round(v.reward)} نقطة تلقائي!`, audience: [v.grade], audienceType: v.grade === "all" ? "all" : "grade", audienceLabel: label, authorName: S.me.fullName, createdAt: serverTimestamp() });
+      }
+      await b.commit();
+    }
+  });
+  ACT["ch-toggle"] = (el) => { const c = CH().find((x) => x.id === el.dataset.id); if (c) run(el, async () => { const b = writeBatch(db); b.update(doc(db, "challenges", c.id), { active: !c.active, updatedAt: serverTimestamp() }); await b.commit(); }); };
+  ACT["ch-del"] = (el) => confirmDelete("challenges", el.dataset.id, "هيتحذف التحدي. اللي استلموا مكافأته بيفضلوا محتفظين بنقاطهم.");
 
   // تفعيل المؤقّت لو فيه جلسة شغّالة من قبل
   setTimeout(() => { try { if (S.user) { loadF(); ensureTicker(); updatePill(); } } catch (e) { /* ignore */ } }, 1500);
